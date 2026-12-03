@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 虚拟环境
+.venv/
+venv/
+
+# 测试报告
+TestReports/
+
+# IDE / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
