@@ -1,0 +1,19 @@
+# 5 路 AI 采集精度自动校准系统 —— 运行依赖
+# 安装：pip install -r requirements.txt
+#
+# USB 通信说明：
+#   不需要 NI-VISA Runtime。程序会按以下顺序自动选择 VISA 后端：
+#     1. NI-VISA Runtime（若已安装则优先使用）
+#     2. pyvisa-py（纯 Python 后端，随 pip 安装，免 NI 驱动）
+#
+#   若 pyvisa-py 枚举不到 USB 仪器，需用 Zadig 把仪器驱动换成 WinUSB：
+#     https://zadig.akeo.ie/
+
+numpy>=2.0
+openpyxl>=3.1
+pyqtgraph>=0.13
+PySide6>=6.6
+PyVISA>=1.14
+pyserial>=3.5
+pyvisa-py>=0.7
+pyusb>=1.2
