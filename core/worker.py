@@ -7,8 +7,11 @@ import time
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-from .drivers import Keithley2280SDriver, KeithleyDMM7510Driver
-from .transport import create_instrument_client
+from .drivers import (
+    DMM_READ_TIMEOUT_S, PSU_READ_TIMEOUT_S,
+    Keithley2280SDriver, KeithleyDMM7510Driver,
+)
+from .transport import USB_IFACE_CDC, create_instrument_client
 
 
 class ChannelTestWorker(QThread):
@@ -80,9 +83,38 @@ class ChannelTestWorker(QThread):
             if elapsed_ms >= timeout_ms:
                 return False, round(curr_v, 6), elapsed_ms
 
+            # 采样间隔：给 DMM 留出足够时间完成一次读数（避免连发把仪器压垮）
             time.sleep(0.03)
 
         return False, 0.0, int((time.perf_counter() - start_t) * 1000)
+
+    def _connect_instrument(self, label: str, mode: str, addr: str, kind: str,
+                            usb_iface: str, baudrate: int | None):
+        """
+        建立单台仪器连接，并逐步骤打日志。
+
+        关键点：把「打开会话」「*IDN?」「初始化」分开报，
+        这样出问题时能一眼看出卡在哪一步，而不是笼统一个 TMO。
+        """
+        self.log_msg.emit(f"── 连接{label} [{mode}] {addr} ──")
+
+        timeout = DMM_READ_TIMEOUT_S if kind == "dmm" else PSU_READ_TIMEOUT_S
+        client = create_instrument_client(
+            mode, addr, timeout=timeout,
+            usb_iface=usb_iface, baudrate=baudrate,
+        )
+
+        self.log_msg.emit(f"  [1/3] 打开会话 …")
+        t0 = time.perf_counter()
+        client.connect()
+        self.log_msg.emit(f"  [1/3] 打开会话 OK ({int((time.perf_counter()-t0)*1000)}ms) → {client.describe()}")
+
+        self.log_msg.emit(f"  [2/3] 查询 *IDN? …")
+        t0 = time.perf_counter()
+        idn = client.query("*IDN?")
+        self.log_msg.emit(f"  [2/3] *IDN? OK ({int((time.perf_counter()-t0)*1000)}ms) → {idn}")
+
+        return client, idn
 
     def run(self):
         ch_id = self.ch_cfg["id"]
@@ -109,17 +141,27 @@ class ChannelTestWorker(QThread):
                 dmm_mode = self.params["dmm_mode"]
                 psu_addr = self.params["psu_addr"]
                 dmm_addr = self.params["dmm_addr"]
+                psu_usb_iface = self.params.get("psu_usb_iface", "USBTMC")
+                dmm_usb_iface = self.params.get("dmm_usb_iface", "USBTMC")
+                psu_baud = self.params.get("psu_baudrate")
+                dmm_baud = self.params.get("dmm_baudrate")
 
-                self.log_msg.emit(f"正在连接电源 [{psu_mode}] {psu_addr} 与万用表 [{dmm_mode}] {dmm_addr}...")
-                psu = Keithley2280SDriver(create_instrument_client(psu_mode, psu_addr, timeout=5.0))
-                psu.connect()
-                self.log_msg.emit(f"  电源已连接: {psu.describe()} | {psu.query('*IDN?')}")
+                # --- 电源 ---
+                psu_client, _ = self._connect_instrument(
+                    "电源 2280S", psu_mode, psu_addr, "psu", psu_usb_iface, psu_baud)
+                psu = Keithley2280SDriver(psu_client)
+                self.log_msg.emit("  [3/3] 初始化电源输出 …")
                 psu.init_output(curr_limit)
+                self.log_msg.emit("  [3/3] 电源初始化完成（输出已开启，限流 "
+                                  f"{curr_limit:.3f} A）")
 
-                dmm = KeithleyDMM7510Driver(create_instrument_client(dmm_mode, dmm_addr, timeout=5.0))
-                dmm.connect()
-                self.log_msg.emit(f"  万用表已连接: {dmm.describe()} | {dmm.query('*IDN?')}")
+                # --- 万用表 ---
+                dmm_client, _ = self._connect_instrument(
+                    "万用表 DMM7510", dmm_mode, dmm_addr, "dmm", dmm_usb_iface, dmm_baud)
+                dmm = KeithleyDMM7510Driver(dmm_client)
+                self.log_msg.emit("  [3/3] 初始化万用表 DCV 模式 …")
                 dmm.init_dcv()
+                self.log_msg.emit("  [3/3] 万用表初始化完成（固定 60V 量程 / 1 NPLC）")
 
             # 2. 生成扫描序列
             voltages = []
@@ -185,7 +227,7 @@ class ChannelTestWorker(QThread):
             self.channel_finished.emit(ch_id, results, False, "")
 
         except Exception as e:
-            err_msg = f"仪器通信或采集异常：{str(e)}"
+            err_msg = self._format_error(e)
             self.log_msg.emit(err_msg)
             self.channel_finished.emit(ch_id, results, True, err_msg)
 
@@ -196,3 +238,29 @@ class ChannelTestWorker(QThread):
                 psu.close()
             if dmm is not None:
                 dmm.close()
+
+    @staticmethod
+    def _format_error(e: Exception) -> str:
+        """把底层异常翻译成可操作的提示，而不是甩一个错误码"""
+        raw = str(e)
+        msg = f"仪器通信或采集异常：{raw}"
+
+        # VI_ERROR_TMO：VISA 超时
+        if "-1073807339" in raw or "VI_ERROR_TMO" in raw or "Timeout expired" in raw:
+            msg += (
+                "\n\n【原因解析】VISA 读超时：命令已发出，但仪器在超时时间内没回完整应答。\n"
+                "常见原因：\n"
+                "  1) 万用表自动量程切换太慢 → 本程序已改为固定 60V 量程并放宽读超时至 20s\n"
+                "  2) 仪器被别的程序（KickStart 等）占用 → 关闭它们再试\n"
+                "  3) 仪器还在执行上一条命令 → 前面板按一下 Reset\n"
+                "  4) USBTMC 在该指令上不可用 → 改用 LAN 方式，或把接口类型改成「虚拟串口」"
+            )
+        elif "VI_ERROR" in raw:
+            msg += "\n\n【建议】先点顶部「🔍 深度诊断」按钮，逐环节定位问题所在。"
+        elif "未找到 VISA 资源" in raw or "无法自动匹配" in raw:
+            msg += (
+                "\n\n【建议】USB 资源选错了：\n"
+                "  • 若设备管理器显示「USB 测试与测量设备 (IVI)」→ 接口类型选 USBTMC\n"
+                "  • 若设备管理器显示「USB 串口设备 (COMx)」→ 接口类型选「虚拟串口 (COM)」"
+            )
+        return msg

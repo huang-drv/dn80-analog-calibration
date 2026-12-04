@@ -14,12 +14,14 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import load_channels_config
-from core.constants import MODE_LAN, MODE_USB
+from core.constants import MODE_LAN, MODE_USB, USB_IFACE_CDC
+from core.diagnostics import diagnose_all, format_diagnosis
 from core.evaluator import ChannelAccuracyEvaluator
 from core.report import MultiChannelReportGenerator
 from core.transport import (
     PYVISA_AVAILABLE, PYVISA_ERR, ScpiVisaClient, create_instrument_client,
-    guess_usb_resource, is_usbtmc_resource, list_visa_resources, _new_resource_manager,
+    guess_usb_resource, guess_usb_serial_port, is_usbtmc_resource,
+    list_visa_resources, _new_resource_manager,
 )
 from core.worker import ChannelTestWorker
 
@@ -44,6 +46,9 @@ class FiveChannelAIMainWindow(QMainWindow):
         self.last_report_path = None
         self.log_buffer: list[tuple[str, str, str]] = []
         self._history_windows: list[HistoryViewerWindow] = []
+        # 联机状态：none 未连接 / ok 已连接 / fail 连接失败
+        # 按钮在「已连接」状态下再次点击即视为断开
+        self._conn_state = "none"
 
         pg.setConfigOption("background", "#1E1E1E")
         pg.setConfigOption("foreground", "#D4D4D4")
@@ -66,8 +71,19 @@ class FiveChannelAIMainWindow(QMainWindow):
 
         self.ping_inst_btn = QPushButton("⚪ 未连接")
         self.ping_inst_btn.setStyleSheet(self._btn_style_disconnected())
-        self.ping_inst_btn.setToolTip("点击查询两台仪器的 *IDN? 验证通信")
+        self.ping_inst_btn.setToolTip(
+            "点击：查询两台仪器的 *IDN? 验证通信\n"
+            "再次点击（已连接状态下）：断开连接，状态重置为「未连接」"
+        )
         self.ping_inst_btn.clicked.connect(self.test_instrument_connection)
+
+        self.diag_btn = QPushButton("🔍 深度诊断")
+        self.diag_btn.setStyleSheet("background-color: #6A1B9A; color: white; font-weight: bold; padding: 6px 12px;")
+        self.diag_btn.setToolTip(
+            "逐环节探测两台仪器（环境→资源→会话→*IDN?→读电压），\n"
+            "精确定位 VI_ERROR_TMO 发生在哪一步"
+        )
+        self.diag_btn.clicked.connect(self.run_deep_diagnosis)
 
         self.cfg_btn = QPushButton("⚙️ 通道参数配置")
         self.cfg_btn.setStyleSheet("background-color: #455A64; color: white; font-weight: bold; padding: 6px 12px;")
@@ -80,6 +96,7 @@ class FiveChannelAIMainWindow(QMainWindow):
         net_layout.addWidget(QLabel("板卡:"))
         net_layout.addWidget(self.brd_ip_edit)
         net_layout.addWidget(self.ping_inst_btn)
+        net_layout.addWidget(self.diag_btn)
         net_layout.addWidget(self.cfg_btn)
         net_layout.setStretch(1, 1)
         net_layout.setStretch(3, 1)
@@ -254,15 +271,21 @@ class FiveChannelAIMainWindow(QMainWindow):
         self._set_conn_state("none", "连接参数已变更，请重新检测")
 
         if mode == MODE_USB:
-            # 切到 USB：刷新资源并按型号自动选中
+            # 切到 USB：按当前接口类型刷新资源并按型号自动选中
             pid = "2280" if which == "psu" else "7510"
             conn.refresh_usb_resources(silent=True)
-            guess = guess_usb_resource(pid)
+            if conn.usb_iface == USB_IFACE_CDC:
+                guess = guess_usb_serial_port(pid)
+                kind = "USB 虚拟串口"
+            else:
+                guess = guess_usb_resource(pid)
+                kind = "USBTMC 资源"
             if guess:
                 conn.set_address(guess)
-                self.append_log(f"{label} 自动选中 USB 资源：{guess}", "OK")
+                self.append_log(f"{label} 自动选中 {kind}：{guess}", "OK")
             else:
-                self.append_log(f"{label} 未找到 USB 资源 (PID {pid})，请手动选择", "WARN")
+                self.append_log(
+                    f"{label} 未找到匹配的 {kind} (PID {pid})，请手动选择", "WARN")
 
         elif mode == "SERIAL":
             conn.refresh_serial_ports()
@@ -294,7 +317,10 @@ class FiveChannelAIMainWindow(QMainWindow):
             resources = conn.refresh_usb_resources(silent=silent)
             if not resources:
                 continue
-            guess = guess_usb_resource(pid)
+            if conn.usb_iface == USB_IFACE_CDC:
+                guess = guess_usb_serial_port(pid)
+            else:
+                guess = guess_usb_resource(pid)
             if guess:
                 conn.usb_combo.blockSignals(True)
                 i = conn.usb_combo.findData(guess)
@@ -310,7 +336,9 @@ class FiveChannelAIMainWindow(QMainWindow):
                 self, "PyVISA 不可用",
                 f"无法使用 USB 通信，因为 PyVISA 未正确安装：\n{PYVISA_ERR}\n\n"
                 "请执行：pip install pyvisa\n"
-                "并确认已安装 NI-VISA Runtime（https://www.ni.com/downloads）。"
+                "并确认已安装 NI-VISA Runtime（https://www.ni.com/downloads）。\n\n"
+                "若仪器被识别为「USB 串口设备」，可直接把 USB 接口类型切换为"
+                "「虚拟串口 (COM)」，用 pyserial 直连，完全不需要 VISA。"
             )
             return
 
@@ -397,17 +425,39 @@ class FiveChannelAIMainWindow(QMainWindow):
 
         state: "none" 未连接 / "ok" 已连接 / "fail" 连接失败
         """
+        self._conn_state = state
         text, style = {
             "none": ("⚪ 未连接", self._btn_style_disconnected()),
-            "ok": ("🔵 已连接", self._btn_style_connected()),
+            "ok": ("🔵 已连接 ▾", self._btn_style_connected()),
             "fail": ("🔴 连接失败", self._btn_style_failed()),
         }[state]
         self.ping_inst_btn.setText(text)
         self.ping_inst_btn.setStyleSheet(style)
         if tip:
             self.ping_inst_btn.setToolTip(tip)
+        elif state == "ok":
+            self.ping_inst_btn.setToolTip(
+                "两台仪器均已连接。\n再次点击本按钮可断开连接。"
+            )
 
     def test_instrument_connection(self):
+        """
+        联机按钮：第一次点击 = 连接检测（*IDN?），
+        第二次点击 = 断开（把状态重置为「未连接」并释放仪器会话）。
+        """
+        # 已经是「已连接」状态 → 本次点击视为「断开」
+        if getattr(self, "_conn_state", "none") == "ok":
+            self.disconnect_instruments()
+            return
+        self._do_connect_test()
+
+    def disconnect_instruments(self):
+        """断开：重置联机状态（仪器会话由各自的 client 自行关闭）"""
+        self._set_conn_state("none", "已断开。点击按钮可重新连接检测")
+        self.append_log("已断开仪器连接（联机状态已重置）", "INFO")
+        self.statusBar().showMessage("已断开。点击「⚪ 未连接」可重新检测连接。")
+
+    def _do_connect_test(self):
         """一键查询电源与万用表的 *IDN? 验证通信是否畅通（LAN / USB / 串口均可）"""
         self.append_log("=== 仪器联机检测 (*IDN?) ===", "DEBUG")
         msgs = []
@@ -425,7 +475,10 @@ class FiveChannelAIMainWindow(QMainWindow):
                 continue
             client = None
             try:
-                client = create_instrument_client(mode, addr, timeout=3.0)
+                client = create_instrument_client(
+                    mode, addr, timeout=8.0,
+                    usb_iface=conn.usb_iface, baudrate=conn.baudrate,
+                )
                 client.connect()
                 idn = client.query("*IDN?")
                 ok_count += 1
@@ -449,6 +502,37 @@ class FiveChannelAIMainWindow(QMainWindow):
                 "none", f"部分仪器已连接（{ok_count}/{total}），请查看检测结果")
 
         QMessageBox.information(self, "仪器联机检测结果", "\n\n".join(msgs))
+
+    def run_deep_diagnosis(self):
+        """
+        深度诊断：逐环节探测两台仪器，定位 VI_ERROR_TMO 的确切发生位置。
+
+        与「联机检测」的区别：联机检测只查 *IDN?，
+        而 TMO 往往发生在「能连上但读数据慢」的环节，
+        这里额外探测真实读数耗时。
+        """
+        self.append_log("=== 深度诊断 ===", "DEBUG")
+        try:
+            report = diagnose_all(
+                self.psu_conn.mode, self.psu_conn.address,
+                self.dmm_conn.mode, self.dmm_conn.address,
+                psu_usb_iface=self.psu_conn.usb_iface,
+                dmm_usb_iface=self.dmm_conn.usb_iface,
+                psu_baud=self.psu_conn.baudrate,
+                dmm_baud=self.dmm_conn.baudrate,
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "诊断失败", f"诊断过程本身出错：\n{e}")
+            return
+
+        text = format_diagnosis(report)
+        self.append_log(text.replace("\n", " | "), "DEBUG")
+
+        box = QMessageBox(self)
+        box.setWindowTitle("仪器深度诊断报告")
+        box.setText(text)
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.exec()
 
     def refresh_channel_labels(self):
         for ch in self.ch_configs:
@@ -491,8 +575,12 @@ class FiveChannelAIMainWindow(QMainWindow):
             "sn": sn,
             "psu_mode": self.psu_conn.mode,
             "psu_addr": self.psu_conn.address,
+            "psu_usb_iface": self.psu_conn.usb_iface,
+            "psu_baudrate": self.psu_conn.baudrate,
             "dmm_mode": self.dmm_conn.mode,
             "dmm_addr": self.dmm_conn.address,
+            "dmm_usb_iface": self.dmm_conn.usb_iface,
+            "dmm_baudrate": self.dmm_conn.baudrate,
             "brd_ip": self.brd_ip_edit.text().strip(),
             "min_delay_ms": self.min_delay_spin.value(),
             "stab_tol_mv": self.stab_tol_spin.value(),

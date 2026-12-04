@@ -17,9 +17,34 @@ cd C:\Users\HUANG\Desktop\scpi-calibrator
 |---|---|---|
 | 🌐 LAN | `192.168.1.102:5025` | Raw SCPI over TCP，默认端口 5025 |
 | 🔌 USB | `USB0::0x05E6::0x2280::4344351::INSTR` | 后面板 USB Type-B，USBTMC |
-| 🔗 串口 | `COM5` / `ASRL5::INSTR` | RS-232，默认 9600 8N1 |
+| 🔗 串口 | `COM5` | RS-232，默认 9600 8N1 |
 
 > ⚠️ **安全保护**：无论正常结束、手动停止还是通信异常，程序都会强制把电源电压归零并关闭输出。
+
+### USB 有两种接法（可在界面切换）
+
+仪器的 USB 口有两种完全不同的工作模式，Windows 的识别方式也不同：
+
+| 接口类型 | 设备管理器显示 | 所需依赖 | 地址示例 |
+|---|---|---|---|
+| **USBTMC (VISA)** | USB 测试与测量设备 (IVI) | VISA 后端（NI-VISA 或 pyvisa-py） | `USB0::0x05E6::0x2280::4344351::INSTR` |
+| **虚拟串口 (COM)** | USB 串口设备 (COMx) | 仅 pyserial（**无需 VISA**） | `COM7` |
+
+在顶部连接栏的「USB」模式下，接口类型下拉框可自由切换。**若仪器在设备管理器里
+显示为串口，就选「虚拟串口 (COM)」** —— 这条路完全不需要装 NI-VISA，也不用折腾 Zadig。
+
+### 🔍 深度诊断按钮
+
+点顶部「🔍 深度诊断」会逐环节探测两台仪器：
+
+```
+环境 → 资源可见性 → 打开会话 → *IDN? → 真实读数耗时
+```
+
+每步单独显示耗时与成败，能精确定位 `VI_ERROR_TMO` 发生在哪一环，
+而不是只给一个笼统的错误码。
+
+> 📌 **联机按钮是开关**：显示「🔵 已连接」时再次点击即断开，状态回到「⚪ 未连接」。
 
 **查看历史数据**：点「📂 历史报告查看」打开独立窗口，可加载多份 `.xlsx` 报告叠加对比曲线。
 该窗口与主窗口状态完全隔离，不会影响当前测试数据。
@@ -144,6 +169,34 @@ python -m venv .venv
 ① 用普通 USB 数据线（**不是充电线**）连仪器后面板 USB Type-B 口
 ② 设备管理器应显示「USB Test and Measurement Device (IVI)」，否则用 Zadig 换 WinUSB
 ③ 关闭占用该仪器的其他软件（Keithley KickStart、SecureCRT 等）
+
+**Q: 报 `VI_ERROR_TMO (-1073807339): Timeout expired`**
+这是 **VISA 读超时**：命令发出去了，仪器没在超时时间内回完整应答。
+程序已做的处理：
+- 万用表从**自动量程改为固定 60V 量程**（自动量程每次读数前都要重新判量程，
+  在 USBTMC 上会大幅拉长响应时间）
+- 万用表读超时从 5s **放宽到 20s**，电源放宽到 10s
+
+仍超时时按顺序排查：
+1. 点「🔍 深度诊断」看卡在哪一步
+2. 关闭占用仪器的其他软件（KickStart、SecureCRT、NI MAX）
+3. 仪器前面板按一下 Reset（可能还卡在上一条命令）
+4. 把 USB 接口类型改成「虚拟串口 (COM)」试试（若仪器被枚举成串口）
+5. 改用 **LAN** 方式 —— 两台 Keithley 都带网口，LAN 完全不需要任何额外驱动
+
+**Q: PyVISA 装了却报 `cannot import name 'Self' from 'typing_extensions'`**
+`typing_extensions` 版本太老（< 4.0），而 PyVISA 1.14 需要它：
+
+```powershell
+python -m pip install -U "typing_extensions>=4.5"
+```
+
+**Q: 报 `module 'numpy' has no attribute 'float'`**
+`openpyxl` 版本太老，与 NumPy ≥ 1.24 不兼容（会影响报告导出）：
+
+```powershell
+python -m pip install -U "openpyxl>=3.1"
+```
 
 **Q: 单点全 FAIL，误差偏大**
 检查电源限流保护（默认 0.05 A）。限流触发会让输出电压跌落，判稳引擎因偏差 > 80 mV 判为未到位。
