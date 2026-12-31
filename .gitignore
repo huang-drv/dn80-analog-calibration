@@ -22,3 +22,9 @@ build/
 dist/
 *.spec
 ni-visa_*.exe
+
+# 临时调试与未启用模块
+tools/_*
+assets/
+ui/board_debug_window.py
+ui/manual_calib_window.py
