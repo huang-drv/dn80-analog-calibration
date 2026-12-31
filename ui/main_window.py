@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -68,9 +70,9 @@ class FiveChannelAIMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("DN80 模拟量精度校准")
         self.resize(1380, 840)
-        # 全局字体与悬停提示样式：统一微软雅黑，深色字 + 浅米黄底，避免被按钮的 color: white 继承导致白底白字
+        # 全局字体与悬停提示样式：兼容 Windows（微软雅黑）与 macOS（苹方），避免白底白字
         self.setStyleSheet(
-            "QWidget { font-family: 'Microsoft YaHei', '微软雅黑'; }"
+            "QWidget { font-family: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', '微软雅黑'; }"
             "QToolTip { background-color: #FFFDE7; color: #212121; "
             "border: 1px solid #9E9E9E; padding: 6px 8px; font-size: 12px; }"
         )
@@ -1529,14 +1531,25 @@ class FiveChannelAIMainWindow(QMainWindow):
             self.worker.wait(3000)
         super().closeEvent(event)
 
+    @staticmethod
+    def _open_path_in_os(path: Path) -> None:
+        """跨平台用系统默认程序打开文件（Windows / macOS / Linux）。"""
+        s = str(path.resolve())
+        if sys.platform.startswith("win"):
+            os.startfile(s)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", s])
+        else:
+            subprocess.Popen(["xdg-open", s])
+
     def open_report_file(self, path: Path) -> bool:
-        """用系统默认程序（Excel）打开报告文件，返回是否成功打开"""
+        """用系统默认程序（Excel / Numbers）打开报告文件，返回是否成功打开"""
         try:
             path = Path(path).resolve()
             if not path.exists():
                 self.append_log(f"报告文件不存在：{path}", "ERR")
                 return False
-            os.startfile(str(path))
+            self._open_path_in_os(path)
             self.append_log(f"已在默认程序中打开报告：{path.name}", "OK")
             return True
         except Exception as e:
@@ -1550,4 +1563,4 @@ class FiveChannelAIMainWindow(QMainWindow):
     def open_last_report(self):
         """（保留备用）手动打开最近一次生成的报告"""
         if self.last_report_path and self.last_report_path.exists():
-            os.startfile(str(self.last_report_path.resolve()))
+            self._open_path_in_os(self.last_report_path)

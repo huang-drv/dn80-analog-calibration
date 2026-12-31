@@ -60,7 +60,10 @@ def main() -> int:
     except Exception:
         pass
     app = QApplication(sys.argv)
-    app.setFont(QFont("Microsoft YaHei", 9))
+    if sys.platform.startswith("win"):
+        app.setFont(QFont("Microsoft YaHei", 9))
+    elif sys.platform == "darwin":
+        app.setFont(QFont("PingFang SC", 12))
     # 窗口/任务栏图标（打包后随 exe 一起分发）
     icon_path = _resource_path("app.ico")
     if os.path.exists(icon_path):
