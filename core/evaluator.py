@@ -1,4 +1,4 @@
-"""通道精度评定：最大/平均/均方根误差、线性度、增益、零点偏置、精度等级等。"""
+"""通道精度评定：最大/平均/均方根误差、线性度、增益、零点偏置与 PASS/FAIL 判定。"""
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +8,7 @@ class ChannelAccuracyEvaluator:
     """
     通道精度评定器。
 
-    依据计量检定惯例，从逐点采集数据计算每个模拟量输入通道的精度指标：
+    依据计量检定惯例，从逐点采集数据计算每个模拟量通道的精度指标：
 
       1. 最大绝对误差  (mV)      —— 全部测试点中 |误差| 的最大值
       2. 平均绝对误差  (mV)      —— 全部测试点 |误差| 的算术平均
@@ -19,16 +19,15 @@ class ChannelAccuracyEvaluator:
       7. 零点偏置      (mV)      —— 拟合截距（0V 处引入的固定误差）
       8. 满量程误差    (mV)      —— 终点处相对理想值的偏差
       9. 噪声水平      (mV)      —— 拟合残差标准差(1σ)，表征随机噪声/重复性
-     10. 精度等级判定            —— 按最大绝对误差与阈值之比给出等级
+     10. PASS / FAIL 判定        —— 只按误差阈值二分，不做等级划分
+
+    判定规则（简单直接，不设等级）：
+        全部测试点的 |误差| 都不超过该通道的误差阈值 → PASS，否则 FAIL
     """
 
-    # 精度等级：(阈值占比上限, 等级名称, 颜色)
-    GRADES = [
-        (0.30, "A级 (优)", "C6EFCE"),
-        (0.60, "B级 (良)", "E2EFDA"),
-        (0.85, "C级 (合格)", "FFEB9C"),
-        (1.00, "D级 (临界)", "FCE4D6"),
-    ]
+    # 判定配色：PASS 绿 / FAIL 红
+    PASS_FILL = "C6EFCE"
+    FAIL_FILL = "FFC7CE"
 
     @staticmethod
     def evaluate(ch: dict, res: list) -> dict:
@@ -109,17 +108,14 @@ class ChannelAccuracyEvaluator:
             out["repeat_mv"] = None
             out["repeat_label"] = "噪声水平 (1σ)"
 
-        # 精度等级
-        tol = float(ch.get("tol_mv", 0.0)) or 1e-9
-        ratio = max_abs / tol
-        for limit, name, fill in ChannelAccuracyEvaluator.GRADES:
-            if ratio <= limit:
-                out["grade"] = name
-                out["grade_fill"] = fill
-                break
-        else:
-            out["grade"] = "不合格"
-            out["grade_fill"] = "FFC7CE"
+        # 判定：只按误差阈值二分，不做等级划分
+        #   PASS —— 全部测试点 |误差| 均在阈值内
+        #   FAIL —— 存在超出阈值的点
+        out["grade"] = out["status"]
+        out["grade_fill"] = (
+            ChannelAccuracyEvaluator.PASS_FILL if out["pass"]
+            else ChannelAccuracyEvaluator.FAIL_FILL
+        )
 
         return out
 

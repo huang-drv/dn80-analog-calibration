@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.constants import (
-    DEFAULT_SERIAL_BAUDRATE, MODE_LAN, MODE_LABEL, MODE_SERIAL, MODE_USB,
+    DEFAULT_INSTRUMENT_MODE, DEFAULT_SERIAL_BAUDRATE, MODE_LAN, MODE_LABEL,
+    MODE_SERIAL, MODE_USB,
     SERIAL_BAUDRATES, USB_IFACE_CDC, USB_IFACE_LABEL, USB_IFACE_TOOLTIP,
     USB_IFACE_USBTMC,
 )
@@ -42,9 +43,10 @@ class InstrumentConnectionWidget(QWidget):
     usb_refreshed = Signal(list)
     addr_changed = Signal()
 
-    def __init__(self, default_mode: str = MODE_LAN, default_addr: str = "",
+    def __init__(self, default_mode: str = DEFAULT_INSTRUMENT_MODE, default_addr: str = "",
                  default_usb_iface: str = USB_IFACE_USBTMC,
-                 default_baudrate: int = DEFAULT_SERIAL_BAUDRATE, parent=None):
+                 default_baudrate: int = DEFAULT_SERIAL_BAUDRATE, parent=None,
+                 defer_scan: bool = False):
         super().__init__(parent)
         self._mode = default_mode
         self._usb_resources: list[str] = []
@@ -57,13 +59,13 @@ class InstrumentConnectionWidget(QWidget):
 
         # --- 通信方式下拉 ---
         self.mode_combo = QComboBox()
-        for m in (MODE_LAN, MODE_USB, MODE_SERIAL):
+        for m in (MODE_USB, MODE_LAN, MODE_SERIAL):
             self.mode_combo.addItem(MODE_LABEL[m], m)
         self.mode_combo.setFixedWidth(88)
         self.mode_combo.setToolTip(
             "通信方式：\n"
+            "🔌 USB    —— 后面板 USB Type-B，USBTMC 协议（默认）\n"
             "🌐 LAN    —— 网口 + Raw SCPI over TCP（默认 5025 端口）\n"
-            "🔌 USB    —— 后面板 USB Type-B，USBTMC 协议\n"
             "🔗 串口  —— RS-232 (COM 口)"
         )
         lay.addWidget(self.mode_combo)
@@ -144,13 +146,20 @@ class InstrumentConnectionWidget(QWidget):
         self.serial_combo.currentIndexChanged.connect(
             lambda _i: self.addr_changed.emit())
 
-        # 初始化串口列表与 USB 列表
+        # 初始化串口列表（pyserial 毫秒级完成）；USB/VISA 扫描支持延后到后台执行
         self.refresh_serial_ports()
-        self.refresh_usb_resources(silent=True)
 
         self.mode_combo.setCurrentIndex(self.mode_combo.findData(default_mode))
         self._apply_mode(default_mode)
-        self._apply_usb_iface(default_usb_iface)
+        if defer_scan:
+            self._usb_iface = default_usb_iface
+            i = self.usb_iface_combo.findData(default_usb_iface)
+            if i >= 0:
+                self.usb_iface_combo.blockSignals(True)
+                self.usb_iface_combo.setCurrentIndex(i)
+                self.usb_iface_combo.blockSignals(False)
+        else:
+            self._apply_usb_iface(default_usb_iface)
 
     # ---------------- 模式切换 ----------------
     def _on_mode_changed(self, _idx: int):

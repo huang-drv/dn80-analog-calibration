@@ -9,7 +9,7 @@
       行 2      设备编号 (SN)
       「二、各模拟量输入通道逐点采集明细」之后
       ▶ 通道N：名称 （范围 a~bV，步进 cV，阈值 ±d mV，限流 e A）   ← 通道头
-      测试点 | 电源设定 | 万用表真值 | 板卡读数 | ...            ← 明细表头
+      测试点 | 电源设定 | 万用表真值 | 被测件读数 | ...            ← 明细表头
       数据行...
 """
 from __future__ import annotations
@@ -19,9 +19,11 @@ from pathlib import Path
 
 import openpyxl
 
+from .constants import GROUP_AI, GROUP_AO
+
 # 通道头：▶ 通道3：阀门开度 （范围 0.0~5.0V，步进 0.5V，阈值 ±5.0mV，限流 0.05A）
 _CH_HEAD_RE = re.compile(
-    r"▶\s*通道\s*(\d+)\s*[：:]\s*(?P<name>.*?)\s*"
+    r"▶\s*(?P<prefix>AO)?\s*通道\s*(?P<num>\d+)\s*[：:]\s*(?P<name>.*?)\s*"
     r"[（(]\s*范围\s*(?P<start>[\d.]+)\s*~\s*(?P<stop>[\d.]+)\s*V\s*[，,]\s*"
     r"步进\s*(?P<step>[\d.]+)\s*V\s*[，,]\s*"
     r"阈值\s*±\s*(?P<tol>[\d.]+)\s*mV\s*[，,]\s*"
@@ -54,9 +56,11 @@ def _parse_channel_head(text: str) -> dict | None:
     m = _CH_HEAD_RE.search(text)
     if not m:
         return None
+    is_ao = bool(m.group("prefix"))
     return {
-        "id": int(m.group(1)) - 1,
+        "id": int(m.group("num")) - 1,
         "name": m.group("name").strip(),
+        "group": GROUP_AO if is_ao else GROUP_AI,
         "start_v": float(m.group("start")),
         "stop_v": float(m.group("stop")),
         "step_v": float(m.group("step")),
@@ -108,9 +112,13 @@ def load_report(path: str | Path) -> dict:
         {
             "sn": "SN2026001",
             "generated_at": "2026-12-03 21:30:00",
-            "channels": {
+            "channels": {          # AI 组（向后兼容旧调用方）
                 0: {"name": ..., "start_v": ..., "stop_v": ..., "step_v": ...,
                     "tol_mv": ..., "curr_limit": ..., "results": [ {...}, ... ]},
+                ...
+            },
+            "ao_channels": {       # AO 组
+                0: {"name": ..., ..., "results": [...]},
                 ...
             }
         }
@@ -124,7 +132,8 @@ def load_report(path: str | Path) -> dict:
 
     sn = ""
     generated_at = ""
-    channels: dict[int, dict] = {}
+    # 用 (group, id) 作为键，避免 AI 与 AO 的通道号重复造成覆盖
+    channels: dict[tuple[str, int], dict] = {}
 
     rows = list(ws.iter_rows(values_only=True))
     detail_start = None
@@ -141,7 +150,7 @@ def load_report(path: str | Path) -> dict:
     if detail_start is None:
         raise ValueError(
             "这不是本程序生成的报告文件。\n"
-            "未找到「二、各模拟量输入通道逐点采集明细」章节。"
+            "未找到「逐点采集明细」章节。"
         )
 
     current: dict | None = None
@@ -154,7 +163,7 @@ def load_report(path: str | Path) -> dict:
         if head:
             current = dict(head)
             current["results"] = []
-            channels[current["id"]] = current
+            channels[(current["group"], current["id"])] = current
             skip_header = True
             continue
 
@@ -171,8 +180,10 @@ def load_report(path: str | Path) -> dict:
             current["results"].append(record)
             continue
 
-        # 遇到非数据行（精度小结横幅 / 空行）→ 结束当前通道
-        if cells and cells[0].startswith("▌"):
+        # 遇到非数据行（精度小结横幅 / 空行 / 下一章节标题）→ 结束当前通道
+        if cells and (cells[0].startswith("▌") or cells[0].startswith("一")
+                      or cells[0].startswith("二") or cells[0].startswith("三")
+                      or cells[0].startswith("四")):
             current = None
             skip_header = False
 
@@ -185,9 +196,13 @@ def load_report(path: str | Path) -> dict:
     if not channels:
         raise ValueError("报告中所有通道都没有采集数据。")
 
+    ai_channels = {v["id"]: v for (g, _), v in channels.items() if g == GROUP_AI}
+    ao_channels = {v["id"]: v for (g, _), v in channels.items() if g == GROUP_AO}
+
     return {
         "sn": sn,
         "generated_at": generated_at,
-        "channels": channels,
+        "channels": ai_channels,
+        "ao_channels": ao_channels,
         "source": path.name,
     }

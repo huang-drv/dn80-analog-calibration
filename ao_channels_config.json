@@ -1,0 +1,32 @@
+[
+  {
+    "id": 0,
+    "name": "P1传感器输出",
+    "start_v": 0.01,
+    "stop_v": 10.0,
+    "step_v": 0.5,
+    "tol_mv": 100.0,
+    "curr_limit": 0.05,
+    "parse_key": "P1"
+  },
+  {
+    "id": 1,
+    "name": "P2传感输出",
+    "start_v": 0.01,
+    "stop_v": 10.0,
+    "step_v": 0.5,
+    "tol_mv": 100.0,
+    "curr_limit": 0.05,
+    "parse_key": "P2"
+  },
+  {
+    "id": 2,
+    "name": "阀门位置输出",
+    "start_v": 0.01,
+    "stop_v": 5.0,
+    "step_v": 0.25,
+    "tol_mv": 100.0,
+    "curr_limit": 0.05,
+    "parse_key": "deg"
+  }
+]

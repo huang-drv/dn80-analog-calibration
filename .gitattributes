@@ -1,0 +1,20 @@
+# 统一 UTF-8 约定
+#
+# 背景：源码曾被以 GB2312/GBK 保存过，再按 UTF-8 读入时，
+#       汉字里不合法的字节被替换成 U+FFFD（�），中文注释与日志从此损坏。
+#
+# 约定：
+#   • 所有源码与文本文件一律 UTF-8（无 BOM）
+#   • Python 文件已在源码里显式 open(..., encoding="utf-8")
+#   • main.py 启动时把 stdout/stderr 也切到 UTF-8（Windows 控制台默认 GBK）
+#
+# 这里只声明文本属性，不做编码转换（避免 checkout/commit 时再次改写字节）。
+*.py    text
+*.md    text
+*.json  text
+*.txt   text
+*.cfg   text
+*.ini   text
+*.toml  text
+*.ui    text
+*.qss   text

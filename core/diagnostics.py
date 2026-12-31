@@ -129,13 +129,28 @@ def probe_instrument(mode: str, addr: str, kind: str = "psu",
     t0 = _now()
     try:
         if kind == "dmm":
+            # 先清错误队列，避免历史错误让 :READ? 的返回对不上
+            try:
+                client.write("*CLS")
+            except Exception:
+                pass
             client.write(':SENS:FUNC "VOLT:DC"')
-            client.write(":SENS:VOLT:RANG:AUTO ON")
+            # ⚠️ DMM7510 的 DCV 合法量程只有 100mV/1V/10V/100V/1000V，
+            #    诊断也统一用 10V 量程（与正式流程保持一致）
+            client.write(":SENS:VOLT:RANG 10")
             client.write(":SENS:VOLT:NPLC 1")
             val = client.query(":READ?")
             elapsed = int((_now() - t0) * 1000)
+            # 顺手把仪器错误队列读一下：出问题时能直接看到错误码
+            err_note = ""
+            try:
+                err = client.query(":SYST:ERR?")
+                if err and not err.strip().startswith("0,"):
+                    err_note = f" | 仪器错误：{err.strip()}"
+            except Exception:
+                pass
             steps.append(DiagStep("5. 读电压 :READ?", True,
-                                   f"{val}  (耗时 {elapsed}ms)", elapsed))
+                                   f"{val}  (耗时 {elapsed}ms){err_note}", elapsed))
         else:
             resp = client.query(":SOUR:VOLT?")
             elapsed = int((_now() - t0) * 1000)

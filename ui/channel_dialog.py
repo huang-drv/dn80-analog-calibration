@@ -1,30 +1,49 @@
-"""5 路模拟量输入通道参数配置弹窗。"""
+"""通道参数配置弹窗（AI / AO 两组各自独立配置）。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QDialog, QDoubleSpinBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from core.config import save_channels_config
-from core.constants import DEFAULT_CHANNELS_CONFIG
+from core.constants import DEFAULT_AO_CHANNELS_CONFIG, DEFAULT_CHANNELS_CONFIG
 
 
 class ChannelConfigDialog(QDialog):
-    def __init__(self, cfg_list: list, parent=None):
+    """
+    通道参数配置弹窗。
+
+    group="AI" → 5 路模拟量输入通道（channels_config.json）
+    group="AO" → 3 路模拟量输出通道（ao_channels_config.json）
+    """
+
+    def __init__(self, cfg_list: list, parent=None, group: str = "AI"):
         super().__init__(parent)
-        self.setWindowTitle("通道参数配置")
+        self.group = group
+        is_ao = (group == "AO")
+        self.setWindowTitle("通道参数配置 - 模拟量输出 (AO)" if is_ao
+                            else "通道参数配置 - 模拟量输入 (AI)")
         self.resize(820, 320)
         self.cfg_list = [dict(c) for c in cfg_list]
 
         layout = QVBoxLayout(self)
-        tip = QLabel("提示：双击单元格修改参数。设定限流保护可防止接线短路烧毁板卡端口。")
+        tip = QLabel("提示：双击单元格修改参数。设定限流保护可防止接线短路烧毁被测件端口。")
         tip.setStyleSheet("color: #1565C0; font-weight: bold;")
         layout.addWidget(tip)
 
-        self.table = QTableWidget(5, 7)
+        if is_ao:
+            tip2 = QLabel(
+                "模拟量输出通道：电源接被测件 AO 设定/反馈输入端，"
+                "万用表与网口探针打在模拟量输出端子。"
+            )
+            tip2.setWordWrap(True)
+            tip2.setStyleSheet("color: #00695C;")
+            layout.addWidget(tip2)
+
+        self.table = QTableWidget(len(self.cfg_list), 7)
         self.table.setHorizontalHeaderLabels([
             "通道号", "通道名称", "起始电压 (V)", "终止电压 (V)",
             "步进增量 (V)", "误差阈值 (±mV)", "限流保护 (A)"
@@ -32,6 +51,25 @@ class ChannelConfigDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.load_to_table()
         layout.addWidget(self.table)
+
+        # ---- 判稳峰峰阈值（全局参数，与通道参数一起配置）----
+        stab_row = QHBoxLayout()
+        stab_row.addWidget(QLabel("判稳峰峰阈值:"))
+        self.stab_tol_spin = QDoubleSpinBox()
+        self.stab_tol_spin.setRange(0.01, 10.0)
+        self.stab_tol_spin.setDecimals(2)
+        self.stab_tol_spin.setSingleStep(0.05)
+        self.stab_tol_spin.setValue(0.20)
+        self.stab_tol_spin.setSuffix(" mV")
+        self.stab_tol_spin.setToolTip(
+            "闭环判稳的峰峰值收敛阈值。\n"
+            "连续读取万用表，波动 <= 此值且到位即认为该点已稳定。\n"
+            "阈值越大越容易判定稳定，但精度会下降。")
+        stab_row.addWidget(self.stab_tol_spin, 1)
+        stab_hint = QLabel("（连续读数峰峰值 <= 此值即判稳）")
+        stab_hint.setStyleSheet("color: #616161; font-size: 11px;")
+        stab_row.addWidget(stab_hint)
+        layout.addLayout(stab_row)
 
         btn_bar = QHBoxLayout()
         reset_btn = QPushButton("恢复默认参数")
@@ -57,7 +95,7 @@ class ChannelConfigDialog(QDialog):
 
             vals = [
                 ch["name"],
-                f"{ch['start_v']:.2f}",
+                f"{ch['start_v']:.3f}".rstrip("0").rstrip(".") or "0",
                 f"{ch['stop_v']:.2f}",
                 f"{ch['step_v']:.2f}",
                 f"{ch['tol_mv']:.2f}",
@@ -70,13 +108,15 @@ class ChannelConfigDialog(QDialog):
                 self.table.setItem(row, col, item)
 
     def reset_defaults(self):
-        self.cfg_list = [dict(c) for c in DEFAULT_CHANNELS_CONFIG]
+        defaults = (DEFAULT_AO_CHANNELS_CONFIG if self.group == "AO"
+                     else DEFAULT_CHANNELS_CONFIG)
+        self.cfg_list = [dict(c) for c in defaults]
         self.load_to_table()
 
     def validate_and_accept(self):
         new_list = []
         try:
-            for row in range(5):
+            for row in range(self.table.rowCount()):
                 name = self.table.item(row, 1).text().strip()
                 start_v = float(self.table.item(row, 2).text())
                 stop_v = float(self.table.item(row, 3).text())
@@ -104,5 +144,5 @@ class ChannelConfigDialog(QDialog):
             return
 
         self.cfg_list = new_list
-        save_channels_config(self.cfg_list)
+        save_channels_config(self.cfg_list, self.group)
         self.accept()

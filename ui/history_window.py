@@ -18,7 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import load_channels_config
+from core.constants import GROUP_AI, GROUP_AO, format_v_range
 from core.importer import load_report
+
+
+def _fmt_v(v: float) -> str:
+    """电压显示：去掉多余的尾随 0，但 0.01 这类小数要完整保留"""
+    s = f"{float(v):.3f}".rstrip("0").rstrip(".")
+    return s if s else "0"
 
 # 叠加曲线配色（循环使用）
 CURVE_COLORS = [
@@ -35,10 +42,13 @@ class HistoryViewerWindow(QWidget):
         self.setWindowTitle("历史报告查看")
         self.resize(1240, 780)
 
-        self.ch_configs = load_channels_config()
-        # 已加载的报告：{显示名: {"path", "sn", "generated_at", "channels", "color"}}
+        self.ch_configs = load_channels_config(GROUP_AI)
+        self.ao_ch_configs = load_channels_config(GROUP_AO)
+        # 已加载的报告：{显示名: {"path", "sn", "generated_at", "channels", "ao_channels", "color"}}
         self.reports: dict[str, dict] = {}
         self._color_idx = 0
+        # 当前查看的分组：AI / AO
+        self.group = GROUP_AI
 
         self._init_ui()
         self._refresh_ui()
@@ -61,6 +71,12 @@ class HistoryViewerWindow(QWidget):
         self.clear_btn = QPushButton("🗑 清空全部")
         self.clear_btn.clicked.connect(self.clear_all)
 
+        self.group_combo = QComboBox()
+        self.group_combo.addItem("模拟量输入 (AI)", GROUP_AI)
+        self.group_combo.addItem("模拟量输出 (AO)", GROUP_AO)
+        self.group_combo.setFixedWidth(140)
+        self.group_combo.currentIndexChanged.connect(self._on_group_changed)
+
         self.ch_combo = QComboBox()
         self.ch_combo.setFixedWidth(220)
         self.ch_combo.currentIndexChanged.connect(self._on_channel_changed)
@@ -73,6 +89,8 @@ class HistoryViewerWindow(QWidget):
         bar.addWidget(self.remove_btn)
         bar.addWidget(self.clear_btn)
         bar.addSpacing(20)
+        bar.addWidget(QLabel("分组:"))
+        bar.addWidget(self.group_combo)
         bar.addWidget(QLabel("通道:"))
         bar.addWidget(self.ch_combo)
         bar.addStretch()
@@ -105,7 +123,7 @@ class HistoryViewerWindow(QWidget):
         # ---- 明细表 ----
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
-            "报告", "测试点", "电源设定 (V)", "万用表真值 (V)", "板卡读数 (V)",
+            "报告", "测试点", "电源设定 (V)", "万用表真值 (V)", "被测件读数 (V)",
             "绝对误差 (mV)", "相对误差 (%)", "单点判定",
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -158,7 +176,8 @@ class HistoryViewerWindow(QWidget):
         self.reports[name] = {
             "sn": data.get("sn", ""),
             "generated_at": data.get("generated_at", ""),
-            "channels": data["channels"],
+            "channels": data.get("channels", {}),
+            "ao_channels": data.get("ao_channels", {}),
             "color": color,
             "source": data.get("source", ""),
         }
@@ -178,6 +197,10 @@ class HistoryViewerWindow(QWidget):
         self._refresh_ui()
 
     # ---------------- 刷新显示 ----------------
+    def _on_group_changed(self, _idx):
+        self.group = self.group_combo.currentData() or GROUP_AI
+        self._refresh_ui()
+
     def _on_channel_changed(self, _idx):
         self._refresh_ui()
 
@@ -185,9 +208,17 @@ class HistoryViewerWindow(QWidget):
         # 选中即高亮，其余淡化
         self._refresh_ui()
 
+    def _current_configs(self) -> list:
+        """当前分组的通道配置列表"""
+        return self.ao_ch_configs if self.group == GROUP_AO else self.ch_configs
+
     def _refresh_ui(self):
-        """按当前通道重绘所有曲线和表格"""
+        """按当前分组与通道重绘所有曲线和表格"""
         ch_idx = self.ch_combo.currentIndex()
+        configs = self._current_configs()
+        is_ao = (self.group == GROUP_AO)
+        ch_prefix = "AO" if is_ao else ""
+
         self.vol_plot.clear()
         self.err_plot.clear()
         self.vol_plot.addLegend()
@@ -195,8 +226,8 @@ class HistoryViewerWindow(QWidget):
 
         # 重新加阈值线（clear 会移除）
         tol = None
-        if 0 <= ch_idx < len(self.ch_configs):
-            tol = self.ch_configs[ch_idx]["tol_mv"]
+        if 0 <= ch_idx < len(configs):
+            tol = configs[ch_idx]["tol_mv"]
             self.limit_pos.setValue(tol)
             self.limit_neg.setValue(-tol)
             self.err_plot.addItem(self.limit_pos)
@@ -205,7 +236,9 @@ class HistoryViewerWindow(QWidget):
         selected = {i.text() for i in self.list_widget.selectedItems()}
 
         for name, rep in self.reports.items():
-            ch = rep["channels"].get(ch_idx)
+            # 按分组取对应的通道集合
+            src = rep.get("ao_channels", {}) if is_ao else rep.get("channels", {})
+            ch = src.get(ch_idx)
             if not ch:
                 continue
             color = rep["color"]
@@ -224,7 +257,7 @@ class HistoryViewerWindow(QWidget):
             self.vol_plot.plot(xs, ys, pen=pen_ref, symbol="o", symbolSize=5,
                                name=f"{name} 标准值")
             self.vol_plot.plot(xs, ys_brd, pen=pen_brd, symbol="x", symbolSize=6,
-                               name=f"{name} 板卡")
+                               name=f"{name} 被测件")
             self.err_plot.plot(xs, ys_err, pen=pen_err, symbol="s", symbolSize=5,
                                name=f"{name}")
 
@@ -252,13 +285,14 @@ class HistoryViewerWindow(QWidget):
                     self.table.setItem(row, col, item)
 
         # 标题
-        if 0 <= ch_idx < len(self.ch_configs):
-            cfg = self.ch_configs[ch_idx]
+        if 0 <= ch_idx < len(configs):
+            cfg = configs[ch_idx]
+            ch_no = f"{ch_prefix}通道{ch_idx+1}"
+            rng = format_v_range(cfg["start_v"], cfg["stop_v"])
             self.vol_plot.setTitle(
-                f"通道{ch_idx+1} [{cfg['name']}] - 标准值 vs 板卡读数 "
-                f"({cfg['start_v']}~{cfg['stop_v']}V)")
+                f"{ch_no} [{cfg['name']}] - 标准值 vs 被测件读数 ({rng})")
             self.err_plot.setTitle(
-                f"通道{ch_idx+1} [{cfg['name']}] - 绝对误差 (mV) [阈值 ±{tol}mV]")
+                f"{ch_no} [{cfg['name']}] - 绝对误差 (mV) [阈值 ±{tol}mV]")
         else:
             self.vol_plot.setTitle("电压对比")
             self.err_plot.setTitle("绝对误差")
@@ -267,13 +301,13 @@ class HistoryViewerWindow(QWidget):
             self.vol_plot.setTitle("电压对比（未加载报告）")
             self.err_plot.setTitle("绝对误差（未加载报告）")
 
-        # 通道下拉
-        if self.ch_combo.count() != len(self.ch_configs):
+        # 通道下拉：按当前分组重建
+        if self.ch_combo.count() != len(configs):
             cur = self.ch_combo.currentIndex()
             self.ch_combo.blockSignals(True)
             self.ch_combo.clear()
-            for cfg in self.ch_configs:
-                self.ch_combo.addItem(f"通道{cfg['id']+1}: {cfg['name']}")
+            for cfg in configs:
+                self.ch_combo.addItem(f"{ch_prefix}通道{cfg['id']+1}: {cfg['name']}")
             self.ch_combo.setCurrentIndex(max(0, cur))
             self.ch_combo.blockSignals(False)
 

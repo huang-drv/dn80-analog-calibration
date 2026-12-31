@@ -10,18 +10,31 @@ from PySide6.QtWidgets import (
 )
 
 
+from core.constants import GROUP_AI, GROUP_AO, format_v_range
+
+
+def _fmt_v(v: float) -> str:
+    """电压显示：去掉多余的尾随 0，但 0.01 这类小数要完整保留"""
+    s = f"{float(v):.3f}".rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
 class ChannelViewTab(QWidget):
-    def __init__(self, ch_cfg: dict):
+    def __init__(self, ch_cfg: dict, group: str = GROUP_AI):
         super().__init__()
+        self.group = group
         self.x_set, self.y_dmm, self.y_brd, self.y_err = [], [], [], []
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
         charts = QHBoxLayout()
+        charts.setSpacing(4)
         self.vol_plot = pg.PlotWidget()
         self.vol_plot.addLegend()
         self.vol_plot.showGrid(x=True, y=True)
         self.curve_dmm = self.vol_plot.plot(pen=pg.mkPen("#00E676", width=2), symbol="o", symbolSize=6, name="万用表标准值")
-        self.curve_brd = self.vol_plot.plot(pen=pg.mkPen("#FF9100", width=2, style=Qt.DashLine), symbol="x", symbolSize=7, name="板卡读数")
+        self.curve_brd = self.vol_plot.plot(pen=pg.mkPen("#FF9100", width=2, style=Qt.DashLine), symbol="x", symbolSize=7, name="被测件读数")
 
         self.err_plot = pg.PlotWidget()
         self.err_plot.showGrid(x=True, y=True)
@@ -33,21 +46,31 @@ class ChannelViewTab(QWidget):
 
         charts.addWidget(self.vol_plot)
         charts.addWidget(self.err_plot)
-        layout.addLayout(charts, stretch=5)
+        # 曲线区占大头（8 : 2）
+        layout.addLayout(charts, stretch=8)
 
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
-            "序号", "电源设定 (V)", "万用表真值 (V)", "板卡读数 (V)",
+            "序号", "电源设定 (V)", "万用表真值 (V)", "被测件读数 (V)",
             "绝对误差 (mV)", "相对误差 (%)", "稳定耗时 (ms)", "单点判定"
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        layout.addWidget(self.table, stretch=4)
+        # 行高压缩，让下面表格占更少空间
+        self.table.verticalHeader().setDefaultSectionSize(18)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 表格区只占小头（2 : 8）
+        layout.addWidget(self.table, stretch=2)
 
         self.apply_config(ch_cfg)
 
     def apply_config(self, ch_cfg: dict):
-        self.vol_plot.setTitle(f"通道{ch_cfg['id']+1} [{ch_cfg['name']}] - 标准值 vs 板卡读数 ({ch_cfg['start_v']}~{ch_cfg['stop_v']}V)")
-        self.err_plot.setTitle(f"通道{ch_cfg['id']+1} [{ch_cfg['name']}] - 绝对误差 (mV) [阈值 ±{ch_cfg['tol_mv']}mV]")
+        is_ao = (self.group == GROUP_AO)
+        ch_no = f"AO通道{ch_cfg['id']+1}" if is_ao else f"通道{ch_cfg['id']+1}"
+        rng = format_v_range(ch_cfg["start_v"], ch_cfg["stop_v"])
+        self.vol_plot.setTitle(
+            f"{ch_no} [{ch_cfg['name']}] - 标准值 vs 被测件读数 ({rng})")
+        self.err_plot.setTitle(
+            f"{ch_no} [{ch_cfg['name']}] - 绝对误差 (mV) [阈值 ±{ch_cfg['tol_mv']}mV]")
         self.limit_pos.setValue(ch_cfg["tol_mv"])
         self.limit_neg.setValue(-ch_cfg["tol_mv"])
 

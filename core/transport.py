@@ -19,12 +19,13 @@ pyvisa-py（配合 pyusb + WinUSB），无需任何 NI 驱动即可使用 USBTMC
 from __future__ import annotations
 
 import socket
+import threading
 import time
 import warnings
 
 from .constants import (
-    DEFAULT_SERIAL_BAUDRATE, MODE_LAN, MODE_SERIAL, MODE_USB,
-    USB_IFACE_CDC, USB_IFACE_USBTMC, USBTMC_PREFIXES,
+    DEFAULT_INSTRUMENT_MODE, DEFAULT_SERIAL_BAUDRATE, MODE_LAN, MODE_SERIAL,
+    MODE_USB, USB_IFACE_CDC, USB_IFACE_USBTMC, USBTMC_PREFIXES,
 )
 
 # PyVISA（USB USBTMC / 串口 / GPIB 等 VISA 资源通信）
@@ -169,6 +170,15 @@ class ScpiClientBase:
     def query(self, cmd: str) -> str:
         raise NotImplementedError
 
+    def drain(self):
+        """
+        丢弃接收缓冲区里的残留数据（可选实现）。
+
+        用途：仪器一次返回多行时，多出来的行会滞留到下一次 query()，
+        被误当成那条命令的应答 —— 表现为"万用表莫名其妙报 -113 / -102"。
+        """
+        return None
+
     def close(self):
         raise NotImplementedError
 
@@ -200,17 +210,73 @@ class ScpiSocketClient(ScpiClientBase):
         msg = (cmd.strip() + "\n").encode("ascii")
         self.sock.sendall(msg)
 
-    def query(self, cmd: str) -> str:
-        self.write(cmd)
-        chunks = []
+    def _read_line(self) -> str:
+        """
+        读一行（以 \\n 结尾），带超时保护。
+
+        ⚠️ 为什么要单独抽出来：
+           仪器可能在一次应答里返回【多行】（例如 SCPI 错误信息
+           和正常的测量值混在一起）。原来的实现只读到第一个 \\n 就返回，
+           多出来的行会滞留在 socket 缓冲区里，
+           下一次 query() 读到的就是【上一条命令的残留应答】——
+           表现出来就是「万用表莫名其妙报 -113 / -102」。
+           所以这里必须把缓冲区里的一行行都读干净。
+        """
+        chunks: list[bytes] = []
+        deadline = time.perf_counter() + self.timeout
         while True:
-            data = self.sock.recv(1024)
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            self.sock.settimeout(remaining)
+            try:
+                data = self.sock.recv(1024)
+            except socket.timeout:
+                break
             if not data:
                 break
             chunks.append(data)
             if b"\n" in data:
                 break
-        return b"".join(chunks).decode("ascii", errors="ignore").strip()
+        raw = b"".join(chunks)
+        return raw.decode("ascii", errors="ignore").strip()
+
+    def query(self, cmd: str) -> str:
+        self.write(cmd)
+        first = self._read_line()
+        # ⚠️ 把后续残留行读干净（仪器一次返回多行时会把后面的行留在缓冲区）
+        while True:
+            self.sock.settimeout(0.05)   # 极短超时，只为探测有没有残留
+            try:
+                extra = self.sock.recv(1024)
+            except (socket.timeout, OSError):
+                break
+            if not extra:
+                break
+            if b"\n" in extra:
+                # 还有残留，但已经拿到一整行 —— 继续排空
+                continue
+            # 半行：不可能（仪器应答都以 \n 结尾），保险起见丢弃
+            break
+        return first
+
+    def drain(self):
+        """
+        丢弃接收缓冲区里的所有残留数据。
+
+        用途：仪器报错后重连/重试之前调用，
+        避免上一次的残留应答被下一次 query() 误读。
+        """
+        if not self.sock:
+            return
+        try:
+            self.sock.settimeout(0.05)
+            while True:
+                data = self.sock.recv(4096)
+                if not data:
+                    break
+        except (socket.timeout, OSError):
+            pass
 
     def close(self):
         if self.sock:
@@ -304,13 +370,29 @@ class ScpiVisaClient(ScpiClientBase):
         # 读超时统一由 self.inst.timeout 控制（在 connect() 里设置）。
         return self.inst.query(cmd.strip()).strip()
 
+    def drain(self):
+        """
+        丢弃接收缓冲区里的残留数据。
+
+        ⚠️ 仪器一次返回多行时（SCPI 错误信息 + 正常应答混在一起），
+           多出来的行会滞留到下一次 query()，被误当成那条命令的应答。
+           报 -113 / -102 这类"莫名其妙的错误"时，先 drain() 再重试。
+        """
+        if self.inst is None:
+            return
+        try:
+            self.inst.flush("VI_READ_BUF_DISCARD")
+        except Exception:
+            pass
+
     def close(self):
-        if self.inst is not None:
-            try:
-                self.inst.close()
-            except Exception:
-                pass
-            self.inst = None
+        if self.inst is None:
+            return
+        try:
+            self.inst.close()
+        except Exception:
+            pass
+        self.inst = None
 
     def describe(self) -> str:
         return f"USB/VISA[{self.backend}] {self.resource}"
@@ -385,6 +467,20 @@ class ScpiSerialClient(ScpiClientBase):
             )
         return b"".join(chunks).decode("ascii", errors="ignore").strip()
 
+    def drain(self):
+        """
+        丢弃接收缓冲区里的残留数据。
+
+        ⚠️ 仪器一次返回多行时（SCPI 错误信息 + 正常应答混在一起），
+           多出来的行会滞留到下一次 query()，被误当成那条命令的应答。
+        """
+        if self.ser is None:
+            return
+        try:
+            self.ser.reset_input_buffer()
+        except Exception:
+            pass
+
     def close(self):
         if self.ser is not None:
             try:
@@ -427,22 +523,38 @@ def usb_model_of(resource: str) -> str:
     return ""
 
 
-def list_visa_resources() -> list[str]:
-    """枚举当前 VISA 可见资源（USB 仪器 / 串口 / 网口）"""
+def list_visa_resources(timeout: float = 3.0) -> list[str]:
+    """
+    枚举当前 VISA 可见资源（USB 仪器 / 串口 / 网口）。
+
+    ⚠️ 放到守护线程里并加超时保护：
+       系统死机/USB 异常后 NI-VISA 的 list_resources() 可能在底层 DLL 永久卡死，
+       如果不加超时，主程序启动或点刷新时会直接假死打不开窗口。
+    """
     if not PYVISA_AVAILABLE:
         return []
-    try:
-        rm, _ = _new_resource_manager()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = list(rm.list_resources())
+    result: list[list[str]] = []
+
+    def _scan():
         try:
-            rm.close()
+            rm, _ = _new_resource_manager()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                res = list(rm.list_resources())
+            try:
+                rm.close()
+            except Exception:
+                pass
+            result.append(res)
         except Exception:
-            pass
-        return res
-    except Exception:
+            result.append([])
+
+    th = threading.Thread(target=_scan, name="visa-scan", daemon=True)
+    th.start()
+    th.join(timeout=timeout)
+    if th.is_alive():
         return []
+    return result[0] if result else []
 
 
 def list_serial_ports() -> list[str]:
@@ -459,6 +571,7 @@ def list_serial_ports() -> list[str]:
                 if p.device and p.device not in seen:
                     seen.add(p.device)
                     ports.append(p.device)
+            return ports
         except Exception:
             pass
 
@@ -584,7 +697,7 @@ def create_instrument_client(mode: str, addr: str, timeout: float = 3.0,
                    usb_iface="CDC" 时 addr 形如 "COM7"，走 pyserial 直连
       - "SERIAL" : addr 形如 "COM5" 或 "ASRL5::INSTR"
     """
-    mode = (mode or MODE_LAN).upper()
+    mode = (mode or DEFAULT_INSTRUMENT_MODE).upper()
     addr = (addr or "").strip()
 
     if not addr:
