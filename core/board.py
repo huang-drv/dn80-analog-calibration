@@ -70,8 +70,8 @@ DEFAULT_BOARD_ADDR = "192.168.1.165:6200"
 # 启动采集：板卡收到后开始推数据，并应答 "start...\r\n"（不带 \r\n）
 RUN_COMMAND = b"run"
 
-# 停止采集：板卡收到后停止推数据，并应答 "stop exit\r\n"
-EXIT_COMMAND = b"exit\r\n"
+# 停止采集：板卡收到后停止推数据，并应答 "stop exit\r\n"（不带 \r\n）
+EXIT_COMMAND = b"exit"
 
 # 板卡应答（用于确认命令已被板卡识别）
 ACK_START = b"start..."

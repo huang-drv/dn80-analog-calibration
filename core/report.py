@@ -147,9 +147,10 @@ class MultiChannelReportGenerator:
 
         meta_rows = [
             ("设备编号 (SN):", common_params["sn"], "整机总判定:", overall_status),
-            ("报告生成时间:", time_str, "完成测试通道:", f"{tested_count} / {total_count} 路"),
-            ("激励源程控电源:", "Keithley 2280S", "标准基准万用表:", "Keithley DMM7510"),
-            ("判稳策略参数:", f"最小建立 {common_params['min_delay_ms']}ms / 峰峰收敛 <= {common_params['stab_tol_mv']}mV", "数据采集源:", f"采集卡 TCP {common_params.get('brd_ip', '-')} (主动推送 text 协议)"),
+            ("设备名称:", common_params.get("device_name") or "-", "完成测试通道:", f"{tested_count} / {total_count} 路"),
+            ("报告生成时间:", time_str, "标准基准万用表:", "Keithley DMM7510"),
+            ("激励源程控电源:", "Keithley 2280S", "数据采集源:", f"采集卡 TCP {common_params.get('brd_ip', '-')} (主动推送 text 协议)"),
+            ("判稳策略参数:", f"最小建立 {common_params['min_delay_ms']}ms / 峰峰收敛 <= {common_params['stab_tol_mv']}mV", "", ""),
         ]
         for idx, (k1, v1, k2, v2) in enumerate(meta_rows, start=2):
             ws.row_dimensions[idx].height = 22
@@ -175,7 +176,7 @@ class MultiChannelReportGenerator:
             for c in range(1, 15):
                 ws.cell(idx, c).border = border_all
 
-        cur_row = 7
+        cur_row = 8
         sec_no = 0
 
         for group_key, cfgs, res_map in groups:

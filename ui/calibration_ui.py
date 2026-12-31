@@ -12,10 +12,13 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QGroupBox, QLabel, QPushButton, QVBoxLayout,
-)
+from core.qt_compat import QtCore, QtWidgets
+Qt, Signal = QtCore.Qt, QtCore.Signal
+QGroupBox = QtWidgets.QGroupBox
+QLabel = QtWidgets.QLabel
+QPushButton = QtWidgets.QPushButton
+QSizePolicy = QtWidgets.QSizePolicy
+QVBoxLayout = QtWidgets.QVBoxLayout
 
 from core.constants import (
     MODE_CALIBRATE, MODE_CAL_THEN_PREC, MODE_LABELS, MODE_PRECISION,
@@ -50,6 +53,7 @@ class CalibrationPanel(QGroupBox):
         super().__init__("测试模式", parent)
         self._default_mode = MODE_CAL_THEN_PREC
         self._mode = self._default_mode
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         lay = QVBoxLayout(self)
         lay.setSpacing(6)
@@ -59,7 +63,8 @@ class CalibrationPanel(QGroupBox):
         # 顺序：精度 → 校准 → 校+精 → 精度 ……
         self._mode_order = (MODE_PRECISION, MODE_CALIBRATE, MODE_CAL_THEN_PREC)
         self.toggle_btn = QPushButton()
-        self.toggle_btn.setMinimumHeight(34)
+        self.toggle_btn.setFixedHeight(36)
+        self.toggle_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.toggle_btn.setToolTip(
             "点一下切换到下一个模式：\n"
             "【精度】只做精度测试（原有流程）。\n"
@@ -71,6 +76,8 @@ class CalibrationPanel(QGroupBox):
         # --- 状态提示 ---
         self.hint_lbl = QLabel()
         self.hint_lbl.setWordWrap(True)
+        self.hint_lbl.setMinimumHeight(28)
+        self.hint_lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self.hint_lbl.setStyleSheet("font-size: 10px; color: #616161;")
 
         lay.addWidget(self.toggle_btn)

@@ -155,18 +155,12 @@ class KeithleyDMM7510Driver(ScpiClientBase):
         是 VI_ERROR_TMO 的常见诱因。固定量程后单次读数耗时稳定在 100~300ms。
         """
         self.write(':SENS:FUNC "VOLT:DC"')
+        # 固定 10V 量程（DMM7510 手册：指定固定量程时会自动关闭自动量程，无需再发 RANG:AUTO OFF）
         self.write(":SENS:VOLT:RANG 10")
         self.write(":SENS:VOLT:NPLC 1")
-        # 关闭自动归零以外的非必要开销，保持读数速度
-        # ⚠️ 正确写法是 :SENS:AZERO:OFF（子命令要带冒号）
-        self.write(":SENS:AZERO:OFF")
-        # 自动量程关闭后，量程是固定的了
-        #
-        # ⚠️⚠️ 报头必须是 [:SENSe[1]]::RANGe:AUTO —— 手册 §11-82
-        #    【没有 VOLTage 这一层】！写 :SENS:VOLT:RANG:AUTO 会被仪器
-        #    当成未定义报头，直接回 -113 "Undefined header"。
-        #    （本项目实测踩过这个坑：报头里多了 VOLT 段。）
-        self.write(":SENS:RANG:AUTO OFF")
+        # 关闭自动归零：DMM7510 语法为 [:SENSe[1]]:VOLTage[:DC]:AZERo[:STATe] OFF
+        # ⚠️ 必须是 VOLT 层 + 空格 + OFF 参数；写 :SENS:AZERO:OFF（冒号）会报 -113 Undefined header
+        self.write(":SENS:VOLT:AZER OFF")
 
         # ⚠️ 把错误队列清干净。
         #    初始化过程中万一有命令不被接受（比如之前版本发过的

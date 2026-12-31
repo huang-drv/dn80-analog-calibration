@@ -2,16 +2,34 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
+from core.qt_compat import QtCore, QtWidgets, exec_qt
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
-    QSpinBox, QTabWidget, QVBoxLayout, QHBoxLayout, QWidget,
-)
+Qt = QtCore.Qt
+QThread = QtCore.QThread
+QTimer = QtCore.QTimer
+Signal = QtCore.Signal
+QApplication = QtWidgets.QApplication
+QCheckBox = QtWidgets.QCheckBox
+QDialog = QtWidgets.QDialog
+QDoubleSpinBox = QtWidgets.QDoubleSpinBox
+QFileDialog = QtWidgets.QFileDialog
+QGridLayout = QtWidgets.QGridLayout
+QGroupBox = QtWidgets.QGroupBox
+QHBoxLayout = QtWidgets.QHBoxLayout
+QLabel = QtWidgets.QLabel
+QLineEdit = QtWidgets.QLineEdit
+QMainWindow = QtWidgets.QMainWindow
+QMessageBox = QtWidgets.QMessageBox
+QPushButton = QtWidgets.QPushButton
+QSizePolicy = QtWidgets.QSizePolicy
+QSpinBox = QtWidgets.QSpinBox
+QTabWidget = QtWidgets.QTabWidget
+QVBoxLayout = QtWidgets.QVBoxLayout
+QWidget = QtWidgets.QWidget
 
 from core.board import BoardSession
 from core.config import load_channels_config
@@ -38,7 +56,8 @@ from .channel_tab import ChannelViewTab
 from .connection_widget import InstrumentConnectionWidget
 from .history_window import HistoryViewerWindow
 from .log_window import LogWindow
-from .manual_calib_window import ManualCalibWindow
+# 【已注释】手动校准窗口（暂不启用）
+# from .manual_calib_window import ManualCalibWindow
 
 # 【已注释】板卡通信调试窗口（通信已调通，功能已并入主窗口）
 # from .board_debug_window import BoardCommTestWindow
@@ -49,6 +68,12 @@ class FiveChannelAIMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("DN80 模拟量精度校准")
         self.resize(1380, 840)
+        # 全局字体与悬停提示样式：统一微软雅黑，深色字 + 浅米黄底，避免被按钮的 color: white 继承导致白底白字
+        self.setStyleSheet(
+            "QWidget { font-family: 'Microsoft YaHei', '微软雅黑'; }"
+            "QToolTip { background-color: #FFFDE7; color: #212121; "
+            "border: 1px solid #9E9E9E; padding: 6px 8px; font-size: 12px; }"
+        )
         # 居中放在 showEvent 里做：init_ui 之后窗口的实际尺寸
         # 由内容的最小尺寸撑开，此处算出来的位置会偏，故延后到显示时再居中。
 
@@ -62,6 +87,19 @@ class FiveChannelAIMainWindow(QMainWindow):
         self.ch_buttons = {}
         self.ch_status_labels = {}
         self.ch_tabs = {}
+        # AI 合并分组：10V 组（通道1 P1、通道2 P2）与 5V 组（通道3 压力、通道4 速率、通道5 阀门开度）
+        self.ai_btn_groups = [
+            ("10V", "10V", [0, 1]),
+            ("5V",  "5V",  [2, 3, 4]),
+        ]
+        # AO 合并分组：AO1+AO2 合并为 10V 组；AO3 独立保留
+        self.ao_btn_groups = [
+            ("AO_10V", "AO 10V", [0, 1]),
+            ("AO_5V",  "AO3: 阀门位置输出", [2]),
+        ]
+        self.ai_ch_states = {ch["id"]: "未测试" for ch in self.ch_configs}
+        self.ao_ch_states = {ch["id"]: "未测试" for ch in self.ao_ch_configs}
+        self._pending_queue: list[tuple[str, int]] = []
         self.ao_buttons = {}
         self.ao_status_labels = {}
         self.ao_tabs = {}
@@ -70,8 +108,8 @@ class FiveChannelAIMainWindow(QMainWindow):
         self._history_windows: list[HistoryViewerWindow] = []
         # 实时日志窗口（独立窗口，可多开；调试用）
         self._log_windows: list[LogWindow] = []
-        # 手动校准窗口（单实例，避免多窗口同时占用电源/万用表）
-        self._manual_calib_window: ManualCalibWindow | None = None
+        # 【已注释】手动校准窗口（暂不启用）
+        # self._manual_calib_window: ManualCalibWindow | None = None
         # 【已注释】板卡通信调试窗口（独立窗口，可多开；调试用）
         # self._board_debug_windows: list[BoardCommTestWindow] = []
         # 联机状态：none 未连接 / ok 已连接 / fail 连接失败
@@ -91,7 +129,6 @@ class FiveChannelAIMainWindow(QMainWindow):
         if self._centered:
             return
         self._centered = True
-        from PySide6.QtWidgets import QApplication
         screen = QApplication.primaryScreen().availableGeometry()
         # 窗口比屏幕还大时（内容最小尺寸偏大），贴左上角显示，避免跑到屏幕外
         w = min(self.width(), screen.width())
@@ -168,17 +205,29 @@ class FiveChannelAIMainWindow(QMainWindow):
         left_panel.setSpacing(10)
         left_panel.setContentsMargins(0, 0, 0, 0)
 
-        sn_group = QGroupBox("1. 设备编号 (SN)")
-        sn_layout = QVBoxLayout(sn_group)
+        sn_group = QGroupBox("1. 设备信息（支持扫码枪自动拆分）")
+        sn_layout = QGridLayout(sn_group)
+        sn_layout.setVerticalSpacing(6)
+
         self.sn_input = QLineEdit()
-        self.sn_input.setPlaceholderText("扫描或输入设备编号（如 SN2026001）...")
-        self.sn_input.setStyleSheet("font-size: 14px; font-weight: bold; padding: 6px; border: 2px solid #1976D2;")
+        self.sn_input.setPlaceholderText("扫码或输入（如 CACB-080-182011226-0001 回车）...")
+        self.sn_input.setStyleSheet("font-size: 13px; font-weight: bold; padding: 6px; border: 2px solid #1976D2;")
+        self.sn_input.returnPressed.connect(self._on_sn_scanned)
+
+        self.dev_name_input = QLineEdit()
+        self.dev_name_input.setPlaceholderText("自动识别设备名称（如 CACB-080-182）")
+        self.dev_name_input.setStyleSheet("font-size: 12px; font-weight: bold; padding: 5px; border: 1px solid #90A4AE;")
+
         new_dut_btn = QPushButton("🔄 切换下一台待测件（清空数据）")
-        new_dut_btn.setMinimumHeight(38)
-        new_dut_btn.setStyleSheet("font-size: 13px; font-weight: bold; padding: 8px 12px;")
+        new_dut_btn.setMinimumHeight(36)
+        new_dut_btn.setStyleSheet("font-size: 13px; font-weight: bold; padding: 7px 12px;")
         new_dut_btn.clicked.connect(self.reset_for_next_device)
-        sn_layout.addWidget(self.sn_input)
-        sn_layout.addWidget(new_dut_btn)
+
+        sn_layout.addWidget(QLabel("设备编号:"), 0, 0)
+        sn_layout.addWidget(self.sn_input, 0, 1)
+        sn_layout.addWidget(QLabel("设备名称:"), 1, 0)
+        sn_layout.addWidget(self.dev_name_input, 1, 1)
+        sn_layout.addWidget(new_dut_btn, 2, 0, 1, 2)
         sn_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         left_panel.addWidget(sn_group, 0)
 
@@ -191,64 +240,85 @@ class FiveChannelAIMainWindow(QMainWindow):
         self.cal_panel.mode_changed.connect(self.on_cal_mode_changed)
         ch_grid.addWidget(self.cal_panel, 0, 0, 1, 2)
 
-        # ---- AI 组：5 路模拟量输入 ----
+        # ---- AI 组：合并为 10V 组（P1·P2）与 5V 组（压力·速率·阀门开度）----
         ai_title = QLabel("模拟量输入 (AI)")
         ai_title.setStyleSheet("font-size: 12px; font-weight: bold; color: #1565C0; padding: 2px;")
         ch_grid.addWidget(ai_title, 1, 0, 1, 2)
 
         row = 2
-        for ch in self.ch_configs:
-            ch_id = ch["id"]
+        for gkey, _glabel, g_cids in self.ai_btn_groups:
             btn = QPushButton()
-            btn.setStyleSheet("text-align: left; font-size: 13px; font-weight: bold; padding: 9px 12px; background-color: #1565C0; color: white;")
-            btn.clicked.connect(lambda checked=False, cid=ch_id: self.start_channel_test(cid))
+            btn.setFixedHeight(38)
+            btn.setStyleSheet(
+                "QPushButton { text-align: left; font-size: 13px; font-weight: bold; "
+                "padding: 8px 12px; background-color: #1565C0; color: white; "
+                "border: none; border-radius: 4px; }"
+                "QPushButton:hover { background-color: #0D47A1; }"
+                "QPushButton:disabled { background-color: #90CAF9; color: #ECEFF1; }")
+            btn.clicked.connect(lambda checked=False, gk=gkey: self.start_ai_group_test(gk))
 
             lbl = QLabel("未测试")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setMinimumWidth(96)
-            lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-            lbl.setStyleSheet("background-color: #E0E0E0; font-weight: bold; padding: 4px; border-radius: 3px; font-size: 11px;")
+            lbl.setFixedHeight(38)
+            lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            lbl.setStyleSheet(
+                "background-color: #E0E0E0; font-weight: bold; padding: 4px; "
+                "border-radius: 3px; font-size: 11px;")
 
             ch_grid.addWidget(btn, row, 0)
             ch_grid.addWidget(lbl, row, 1)
-            self.ch_buttons[ch_id] = btn
-            self.ch_status_labels[ch_id] = lbl
+            self.ch_buttons[gkey] = btn
+            self.ch_status_labels[gkey] = lbl
             row += 1
 
-        # ---- AO 组：3 路模拟量输出 ----
+        # ---- AO 组：AO1+AO2 合并，AO3 独立 ----
         ao_title = QLabel("模拟量输出 (AO)")
         ao_title.setStyleSheet("font-size: 12px; font-weight: bold; color: #00695C; padding: 2px;")
         ch_grid.addWidget(ao_title, row, 0, 1, 2)
         row += 1
 
-        for ch in self.ao_ch_configs:
-            ch_id = ch["id"]
+        for gkey, _glabel, g_cids in self.ao_btn_groups:
             btn = QPushButton()
-            btn.setStyleSheet("text-align: left; font-size: 13px; font-weight: bold; padding: 9px 12px; background-color: #00695C; color: white;")
-            btn.clicked.connect(lambda checked=False, cid=ch_id: self.start_ao_test(cid))
+            btn.setFixedHeight(38)
+            btn.setStyleSheet(
+                "QPushButton { text-align: left; font-size: 13px; font-weight: bold; "
+                "padding: 8px 12px; background-color: #00695C; color: white; "
+                "border: none; border-radius: 4px; }"
+                "QPushButton:hover { background-color: #004D40; }"
+                "QPushButton:disabled { background-color: #80CBC4; color: #ECEFF1; }")
+            btn.clicked.connect(lambda checked=False, gk=gkey: self.start_ao_group_test(gk))
 
             lbl = QLabel("未测试")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setMinimumWidth(96)
-            lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-            lbl.setStyleSheet("background-color: #E0E0E0; font-weight: bold; padding: 4px; border-radius: 3px; font-size: 11px;")
+            lbl.setFixedHeight(38)
+            lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            lbl.setStyleSheet(
+                "background-color: #E0E0E0; font-weight: bold; padding: 4px; "
+                "border-radius: 3px; font-size: 11px;")
 
             ch_grid.addWidget(btn, row, 0)
             ch_grid.addWidget(lbl, row, 1)
-            self.ao_buttons[ch_id] = btn
-            self.ao_status_labels[ch_id] = lbl
+            self.ao_buttons[gkey] = btn
+            self.ao_status_labels[gkey] = lbl
             row += 1
 
         self.stop_btn = QPushButton("⏹ 紧急停止当前测试（电源归零）")
         self.stop_btn.setEnabled(False)
-        self.stop_btn.setMinimumHeight(38)
-        self.stop_btn.setStyleSheet("background-color: #C62828; color: white; font-size: 13px; font-weight: bold; padding: 8px 12px;")
+        self.stop_btn.setFixedHeight(38)
+        self.stop_btn.setStyleSheet(
+            "QPushButton { background-color: #C62828; color: white; font-size: 13px; "
+            "font-weight: bold; padding: 8px 12px; border: none; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #B71C1C; }")
         self.stop_btn.clicked.connect(self.stop_test)
         ch_grid.addWidget(self.stop_btn, row, 0, 1, 2)
-        # 通道按钮行保持自然高度，不抢占多余空间
+        # 通道按钮行保持固定自然高度，窗口放大时由左侧底部弹性空白吸收高度，
+        # 避免「测试模式」和按钮区域被挤压或拉伸变形
         for r in range(row + 1):
             ch_grid.setRowStretch(r, 0)
-        left_panel.addWidget(ch_group, 1)
+        ch_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        left_panel.addWidget(ch_group, 0)
 
         rep_group = QGroupBox("3. 判稳设置")
         rep_layout = QGridLayout(rep_group)
@@ -310,21 +380,23 @@ class FiveChannelAIMainWindow(QMainWindow):
         # self.brd_debug_btn.clicked.connect(self.open_board_debug_window)
         # report_layout.addWidget(self.brd_debug_btn)
 
-        self.manual_cal_btn = QPushButton("🎛️ 手动校准 (0V / 5V / 10V)")
-        self.manual_cal_btn.setStyleSheet(
-            "background-color: #6A1B9A; color: white; font-size: 13px; font-weight: bold; padding: 10px;")
-        self.manual_cal_btn.setToolTip(
-            "打开手动校准窗口：\n"
-            "• 使用万用表反馈闭环控制电源输出 0V / 5V / 10V\n"
-            "• 支持手动逐条发送板卡校准命令并查看十六进制原始帧")
-        self.manual_cal_btn.clicked.connect(self.open_manual_calib_window)
+        # 【已注释】手动校准窗口入口（暂不启用）
+        # self.manual_cal_btn = QPushButton("🎛️ 手动校准 (0V / 5V / 10V)")
+        # self.manual_cal_btn.setStyleSheet(
+        #     "background-color: #6A1B9A; color: white; font-size: 13px; font-weight: bold; padding: 10px;")
+        # self.manual_cal_btn.setToolTip(
+        #     "打开手动校准窗口：\n"
+        #     "• 使用万用表反馈闭环控制电源输出 0V / 5V / 10V\n"
+        #     "• 支持手动逐条发送板卡校准命令并查看十六进制原始帧")
+        # self.manual_cal_btn.clicked.connect(self.open_manual_calib_window)
 
         report_layout.addWidget(self.export_btn)
         report_layout.addWidget(self.import_btn)
         report_layout.addWidget(self.log_btn)
-        report_layout.addWidget(self.manual_cal_btn)
-        report_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        # report_layout.addWidget(self.manual_cal_btn)
+        report_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         left_panel.addWidget(report_group, 0)
+        left_panel.addStretch(1)
 
         # 左栏宽度锁定：窗口缩放时只拉伸右侧图表区，左侧控件保持原尺寸
         left_panel_w = QWidget()
@@ -763,31 +835,138 @@ class FiveChannelAIMainWindow(QMainWindow):
         box.setWindowTitle("仪器深度诊断报告")
         box.setText(text)
         box.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        box.exec()
+        exec_qt(box)
+
+    def _group_meta(self, group: str):
+        """返回 (btn_groups, ch_configs, ch_states, buttons, status_labels, ch_prefix)。"""
+        if group == GROUP_AO:
+            return (
+                self.ao_btn_groups, self.ao_ch_configs, self.ao_ch_states,
+                self.ao_buttons, self.ao_status_labels, "AO通道",
+            )
+        return (
+            self.ai_btn_groups, self.ch_configs, self.ai_ch_states,
+            self.ch_buttons, self.ch_status_labels, "通道",
+        )
+
+    def _btn_group_for_ch(self, group: str, ch_id: int) -> str:
+        """返回指定通道所属的合并按键分组 key。"""
+        btn_groups, *_ = self._group_meta(group)
+        for gkey, _glabel, g_cids in btn_groups:
+            if ch_id in g_cids:
+                return gkey
+        return btn_groups[0][0]
+
+    def _build_group_tooltip(self, group: str, gkey: str) -> str:
+        """生成合并按键的鼠标悬停提示（列出包含的通道及各自状态）。"""
+        btn_groups, cfgs, states_map, _, _, ch_prefix = self._group_meta(group)
+        ch_by_id = {ch["id"]: ch for ch in cfgs}
+        g_cids = next((cids for k, _, cids in btn_groups if k == gkey), [])
+        header = (
+            f"点击后按顺序依次执行以下 {len(g_cids)} 个通道："
+            if len(g_cids) > 1 else "点击执行以下通道："
+        )
+        lines = [header]
+        for cid in g_cids:
+            ch = ch_by_id.get(cid)
+            if not ch:
+                continue
+            rng = format_v_range(ch["start_v"], ch["stop_v"])
+            st = states_map.get(cid, "未测试")
+            lines.append(f"  • {ch_prefix}{cid+1}：{ch['name']} ({rng})  [{st}]")
+        return "\n".join(lines)
+
+    def _refresh_group_status(self, group: str, gkey: str):
+        """根据组内各通道状态刷新合并按键右侧状态标签与悬停提示。"""
+        btn_groups, _, states_map, buttons, labels, _ = self._group_meta(group)
+        lbl = labels.get(gkey)
+        btn = buttons.get(gkey)
+        if btn is not None:
+            btn.setToolTip(self._build_group_tooltip(group, gkey))
+        if lbl is None:
+            return
+
+        g_cids = next((cids for k, _, cids in btn_groups if k == gkey), [])
+        states = [states_map.get(cid, "未测试") for cid in g_cids]
+        total = len(g_cids)
+        suffix = f"\n({total}/{total})" if total > 1 else ""
+
+        if any(s == "测试中" for s in states):
+            cur_idx = next((i + 1 for i, s in enumerate(states) if s == "测试中"), 1)
+            lbl.setText(f"测试中\n({cur_idx}/{total})" if total > 1 else "测试中...")
+            lbl.setStyleSheet(
+                "background-color: #FFF9C4; color: #F57F17; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        elif any(s in ("FAIL", "校准失败", "通信错误", "连接失败") for s in states):
+            fail_s = next(s for s in states if s in ("FAIL", "校准失败", "通信错误", "连接失败"))
+            lbl.setText(fail_s)
+            lbl.setStyleSheet(
+                "background-color: #FFCDD2; color: #B71C1C; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        elif all(s == "PASS" for s in states):
+            lbl.setText(f"PASS{suffix}")
+            lbl.setStyleSheet(
+                "background-color: #C8E6C9; color: #1B5E20; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        elif all(s == "校准完成" for s in states):
+            lbl.setText(f"校准完成{suffix}")
+            lbl.setStyleSheet(
+                "background-color: #C8E6C9; color: #1B5E20; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        elif any(s == "已中止" for s in states):
+            lbl.setText("已中止")
+            lbl.setStyleSheet(
+                "background-color: #E0E0E0; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        elif any(s != "未测试" for s in states):
+            done_n = sum(1 for s in states if s != "未测试")
+            lbl.setText(f"已完成\n({done_n}/{total})")
+            lbl.setStyleSheet(
+                "background-color: #FFF9C4; color: #F57F17; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
+        else:
+            lbl.setText("未测试")
+            lbl.setStyleSheet(
+                "background-color: #E0E0E0; font-weight: bold; "
+                "padding: 4px; border-radius: 3px; font-size: 11px;")
 
     def refresh_channel_labels(self):
-        # 按钮前缀随测试模式变化，让操作员一眼看出当前点按钮会做什么
+        # 按钮文案与悬停提示随测试模式变化，让操作员一眼看出当前点按钮会做什么
         # ⚠️ 校准只作用于 AI 组，AO 按钮始终只做普通精度测试
         mode = self.cal_panel.mode
         if mode == MODE_CAL_THEN_PREC:
-            ai_prefix = ""            # 校+精：按钮不加前缀
+            ai_action = "校准+测试"
         elif mode == MODE_CALIBRATE:
-            ai_prefix = "🎯 校准 "
+            ai_action = "🎯 校准"
         else:
-            ai_prefix = "▶ "
-        ao_prefix = "▶ "  # AO 不做精度校准
+            ai_action = "▶ 精度测试"
+
+        ch_by_id = {ch["id"]: ch for ch in self.ch_configs}
+        for gkey, glabel, g_cids in self.ai_btn_groups:
+            first_ch = ch_by_id.get(g_cids[0])
+            rng = format_v_range(first_ch["start_v"], first_ch["stop_v"]) if first_ch else glabel
+            self.ch_buttons[gkey].setText(f"{glabel} {ai_action} ({rng})")
+            self.ch_buttons[gkey].setToolTip(self._build_group_tooltip(GROUP_AI, gkey))
 
         for ch in self.ch_configs:
             cid = ch["id"]
             rng = format_v_range(ch["start_v"], ch["stop_v"])
-            self.ch_buttons[cid].setText(f"{ai_prefix}通道{cid+1}: {ch['name']} ({rng})")
             self.ch_tabs[cid].apply_config(ch)
             self.tab_widget.setTabText(cid, f"通道{cid+1}: {ch['name']} ({rng})")
+
+        ao_by_id = {ch["id"]: ch for ch in self.ao_ch_configs}
+        for gkey, glabel, g_cids in self.ao_btn_groups:
+            first_ch = ao_by_id.get(g_cids[0])
+            rng = format_v_range(first_ch["start_v"], first_ch["stop_v"]) if first_ch else ""
+            if len(g_cids) > 1:
+                self.ao_buttons[gkey].setText(f"▶ {glabel} 精度测试 ({rng})")
+            else:
+                self.ao_buttons[gkey].setText(f"▶ {glabel} ({rng})")
+            self.ao_buttons[gkey].setToolTip(self._build_group_tooltip(GROUP_AO, gkey))
 
         for ch in self.ao_ch_configs:
             cid = ch["id"]
             rng = format_v_range(ch["start_v"], ch["stop_v"])
-            self.ao_buttons[cid].setText(f"{ao_prefix}AO{cid+1}: {ch['name']} ({rng})")
             self.ao_tabs[cid].apply_config(ch)
             self.ao_tab_widget.setTabText(cid, f"AO{cid+1}: {ch['name']} ({rng})")
 
@@ -803,7 +982,7 @@ class FiveChannelAIMainWindow(QMainWindow):
         dlg = ChannelConfigDialog(cfg_list, self, group=group)
         # 判稳峰峰阈值随通道参数一起配置：进入对话框时带入当前值
         dlg.stab_tol_spin.setValue(self.stab_tol_mv)
-        if dlg.exec() == QDialog.Accepted:
+        if exec_qt(dlg) == QDialog.Accepted:
             if group == GROUP_AO:
                 self.ao_ch_configs = dlg.cfg_list
             else:
@@ -837,29 +1016,82 @@ class FiveChannelAIMainWindow(QMainWindow):
         # 通道按钮文字跟着模式变
         self.refresh_channel_labels()
 
+    def start_ai_group_test(self, gkey: str):
+        """按顺序依次执行 AI 合并分组内的全部通道（10V 组: P1→P2；5V 组: 压力→速率→阀门开度）。"""
+        g_cids = next((cids for k, _, cids in self.ai_btn_groups if k == gkey), [])
+        if not g_cids:
+            return
+        self._pending_queue = [(GROUP_AI, cid) for cid in g_cids[1:]]
+        self._start_test(GROUP_AI, g_cids[0])
+
+    def start_ao_group_test(self, gkey: str):
+        """按顺序依次执行 AO 合并分组内的全部通道（AO_10V: AO1→AO2；AO_5V: AO3）。"""
+        g_cids = next((cids for k, _, cids in self.ao_btn_groups if k == gkey), [])
+        if not g_cids:
+            return
+        self._pending_queue = [(GROUP_AO, cid) for cid in g_cids[1:]]
+        self._start_test(GROUP_AO, g_cids[0])
+
     def start_channel_test(self, ch_id: int):
-        """启动 AI（模拟量输入）通道测试"""
+        """启动单个 AI（模拟量输入）通道测试"""
+        self._pending_queue.clear()
         self._start_test(GROUP_AI, ch_id)
 
     def start_ao_test(self, ch_id: int):
-        """启动 AO（模拟量输出）通道测试"""
+        """启动单个 AO（模拟量输出）通道测试"""
+        self._pending_queue.clear()
         self._start_test(GROUP_AO, ch_id)
 
+    @staticmethod
+    def _parse_scanned_barcode(raw: str) -> tuple[str, str]:
+        """
+        解析扫码枪输入的合并条码（如 CACB-080-182011226-0001）：
+          • 前 12 位为设备名称（CACB-080-182）
+          • 后 11 位为设备编号（011226-0001，格式 XXXXXX-XXXX）
+        未匹配合并格式时原样作为设备编号返回。
+        """
+        s = (raw or "").strip()
+        if not s:
+            return "", ""
+        m = re.match(r"^(.+?)(\d{6}-\d{4})$", s)
+        if m and m.group(1):
+            return m.group(1).strip(), m.group(2).strip()
+        if len(s) == 23:
+            return s[:12].strip(), s[12:].strip()
+        return "", s
+
+    def _try_split_scanned_sn(self) -> tuple[str, str]:
+        """若设备编号框内是合并条码，自动拆分为「设备名称 + 设备编号」并回填界面。"""
+        raw = self.sn_input.text().strip()
+        dev_name, sn = self._parse_scanned_barcode(raw)
+        if dev_name:
+            self.dev_name_input.setText(dev_name)
+            self.sn_input.setText(sn)
+            self.append_log(f"扫码自动拆分：设备名称 = {dev_name}，设备编号 = {sn}", "OK")
+        return self.dev_name_input.text().strip(), self.sn_input.text().strip()
+
+    def _on_sn_scanned(self):
+        """扫码枪回车触发：自动拆分设备名称与设备编号。"""
+        self._try_split_scanned_sn()
+
     def _start_test(self, group: str, ch_id: int):
-        sn = self.sn_input.text().strip()
+        device_name, sn = self._try_split_scanned_sn()
         if not sn:
+            self._pending_queue.clear()
             QMessageBox.warning(self, "缺少设备编号", "请先输入或扫描待测件的【设备编号 (SN)】！")
             self.sn_input.setFocus()
             return
         if self.worker and self.worker.isRunning():
             return
-        if (self._manual_calib_window is not None
-                and self._manual_calib_window.is_connected()):
-            QMessageBox.warning(
-                self, "手动校准窗口正在占用仪器",
-                "「手动校准」窗口当前已连接电源与万用表。\n"
-                "请先在手动校准窗口点击「断开仪器」或关闭该窗口，再开始自动测试。")
-            return
+        # 【已注释】手动校准窗口占用检查
+        # if (self._manual_calib_window is not None
+        #         and self._manual_calib_window.is_connected()):
+        #     self._pending_queue.clear()
+        #     QMessageBox.warning(
+        #         self, "手动校准窗口正在占用仪器",
+        #         "「手动校准」窗口当前已连接电源与万用表。\n"
+        #         "请先在手动校准窗口点击「断开仪器」或关闭该窗口，再开始自动测试。")
+        #     return
 
         is_ao = (group == GROUP_AO)
         cfg_list = self.ao_ch_configs if is_ao else self.ch_configs
@@ -868,6 +1100,7 @@ class FiveChannelAIMainWindow(QMainWindow):
         results_map = self.ao_results if is_ao else self.all_ch_results
         tab_widget = self.ao_tab_widget if is_ao else self.tab_widget
 
+        self.group_tab_widget.setCurrentIndex(1 if is_ao else 0)
         tab_widget.setCurrentIndex(ch_id)
         tabs[ch_id].clear_data()
         results_map[ch_id] = []
@@ -876,34 +1109,38 @@ class FiveChannelAIMainWindow(QMainWindow):
             btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
 
-        status_label = (self.ao_status_labels if is_ao else self.ch_status_labels)[ch_id]
-        status_label.setText("测试中...")
-        status_label.setStyleSheet("background-color: #FFF9C4; color: #F57F17; font-weight: bold; padding: 6px; border-radius: 3px;")
+        gkey = self._btn_group_for_ch(group, ch_id)
+        states_map = self.ao_ch_states if is_ao else self.ai_ch_states
+        states_map[ch_id] = "测试中"
+        self._refresh_group_status(group, gkey)
 
         # 采集卡长连接：必须真实连接成功，绝不退回模拟假数据
         board_addr = self.brd_ip_edit.text().strip()
         if not board_addr:
+            self._pending_queue.clear()
             for btn in list(self.ch_buttons.values()) + list(self.ao_buttons.values()):
                 btn.setEnabled(True)
             self.stop_btn.setEnabled(False)
-            status_label.setText("未连接")
-            status_label.setStyleSheet("background-color: #FFCDD2; color: #B71C1C; font-weight: bold; padding: 6px; border-radius: 3px;")
+            states_map[ch_id] = "连接失败"
+            self._refresh_group_status(group, gkey)
             QMessageBox.critical(self, "缺少采集卡地址", "请先填写采集卡 IP:端口，再开始测试。")
             return
         try:
             self.board_session.ensure_connected(board_addr)
         except Exception as e:
+            self._pending_queue.clear()
             for btn in list(self.ch_buttons.values()) + list(self.ao_buttons.values()):
                 btn.setEnabled(True)
             self.stop_btn.setEnabled(False)
-            status_label.setText("连接失败")
-            status_label.setStyleSheet("background-color: #FFCDD2; color: #B71C1C; font-weight: bold; padding: 6px; border-radius: 3px;")
+            states_map[ch_id] = "连接失败"
+            self._refresh_group_status(group, gkey)
             self.append_log(f"采集卡 {board_addr} 连接失败，已中止测试：{e}", "ERR")
             QMessageBox.critical(self, "采集卡连接失败", f"无法连接采集卡 {board_addr}：\n\n{e}")
             return
 
         common_params = {
             "sn": sn,
+            "device_name": device_name,
             "group": group,
             "psu_mode": self.psu_conn.mode,
             "psu_addr": self.psu_conn.address,
@@ -945,6 +1182,7 @@ class FiveChannelAIMainWindow(QMainWindow):
     #     ...  （原弹窗实现）
 
     def stop_test(self):
+        self._pending_queue.clear()
         if self.worker:
             self.worker.stop()
 
@@ -958,60 +1196,70 @@ class FiveChannelAIMainWindow(QMainWindow):
         tabs[ch_id].append_point(idx, set_v, dmm_v, board_v, abs_err_mv, rel_err_pct, settle_ms, is_pass)
 
     def on_channel_finished(self, group, ch_id, results, stopped, err_msg):
-        for btn in list(self.ch_buttons.values()) + list(self.ao_buttons.values()):
-            btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
-
         is_ao = (group == GROUP_AO)
-        status_label = (self.ao_status_labels if is_ao else self.ch_status_labels)[ch_id]
+        gkey = self._btn_group_for_ch(group, ch_id)
+        states_map = self.ao_ch_states if is_ao else self.ai_ch_states
         cfg_list = self.ao_ch_configs if is_ao else self.ch_configs
         results_map = self.ao_results if is_ao else self.all_ch_results
         tab_widget = self.ao_tab_widget if is_ao else self.tab_widget
         ch_tag = f"AO通道{ch_id+1}" if is_ao else f"通道{ch_id+1}"
 
+        def _unlock_buttons():
+            for btn in list(self.ch_buttons.values()) + list(self.ao_buttons.values()):
+                btn.setEnabled(True)
+            self.stop_btn.setEnabled(False)
+
+        def _continue_queue_or_unlock():
+            if self._pending_queue:
+                next_grp, next_cid = self._pending_queue.pop(0)
+                next_cfgs = self.ao_ch_configs if next_grp == GROUP_AO else self.ch_configs
+                next_tag = f"AO通道{next_cid+1}" if next_grp == GROUP_AO else f"通道{next_cid+1}"
+                self.append_log(
+                    f"自动继续同组下一个通道：{next_tag}【{next_cfgs[next_cid]['name']}】 …",
+                    "INFO",
+                )
+                QTimer.singleShot(250, lambda g=next_grp, cid=next_cid: self._start_test(g, cid))
+            else:
+                _unlock_buttons()
+
         if err_msg:
+            self._pending_queue.clear()
+            _unlock_buttons()
             # ⚠️ 校准失败【不是】通信错误 —— 仪器通信是好的，
             #    而是板卡判定了「电压不符」。两种情况分开显示。
             if err_msg.startswith(CALIB_FAIL):
-                status_label.setText("校准失败")
-                status_label.setStyleSheet("background-color: #FFCDD2; color: #B71C1C; font-weight: bold; padding: 6px; border-radius: 3px;")
+                states_map[ch_id] = "校准失败"
+                self._refresh_group_status(group, gkey)
                 self.append_log(
                     f"{ch_tag}【{cfg_list[ch_id]['name']}】{err_msg}"
                     f"（请查看日志中的诊断信息）",
                     "ERR",
                 )
                 return
-            status_label.setText("通信错误")
-            status_label.setStyleSheet("background-color: #FFCDD2; color: #B71C1C; font-weight: bold; padding: 6px; border-radius: 3px;")
+            states_map[ch_id] = "通信错误"
+            self._refresh_group_status(group, gkey)
             QMessageBox.critical(self, "仪器通信错误", f"{err_msg}\n\n已触发安全保护，电源输出已归零关闭。")
             return
 
-        # ⚠️ 【校准】模式下【没有精度测试数据】是正常的 ——
-        #    校准只走 CALIB_START/POINT/ABORT，不跑电压扫描，
-        #    所以 results 必然是空的。
-        #    以前这里把「results 为空」一律当成「已中止」，
-        #    导致校准明明成功了，状态标签却显示【已中止】。
-        #    现在用「通道是否被手动停止」来区分：
-        #       stopped=True  → 真的中止了
-        #       stopped=False + 无 results → 校准模式正常完成
         if stopped:
-            status_label.setText("已中止")
-            status_label.setStyleSheet("background-color: #E0E0E0; font-weight: bold; padding: 6px; border-radius: 3px;")
+            self._pending_queue.clear()
+            _unlock_buttons()
+            states_map[ch_id] = "已中止"
+            self._refresh_group_status(group, gkey)
             return
 
         if not results:
             # 没有精度数据、也没被中止 → 校准模式正常完成
             ch = cfg_list[ch_id]
-            status_label.setText("校准完成")
-            status_label.setStyleSheet("background-color: #C8E6C9; color: #1B5E20; font-weight: bold; padding: 6px; border-radius: 3px;")
+            states_map[ch_id] = "校准完成"
+            self._refresh_group_status(group, gkey)
             tab_widget.setTabText(ch_id, f"{ch_tag}: {ch['name']} [已校准]")
             self.append_log(
                 f"{ch_tag}【{ch['name']}】板卡校准完成"
                 f"（校准模式不产生精度测试数据）",
                 "OK",
             )
-            # ⚠️ 校准模式没有精度数据，不能参与「全部通道测完 → 出报告」的判断。
-            #    否则会因为 results 为空而误判。直接返回。
+            _continue_queue_or_unlock()
             return
 
         results_map[ch_id] = results
@@ -1021,13 +1269,10 @@ class FiveChannelAIMainWindow(QMainWindow):
         # 判定结果（只按最大误差阈值二分：PASS / FAIL），随状态标签一起显示
         acc = ChannelAccuracyEvaluator.evaluate(ch, results)
         max_err = acc["max_abs_err_mv"]
-        status_text = "PASS" if ch_pass else "FAIL"
-        if max_err is not None:
-            status_text += f"\n{max_err:.2f}mV"
 
         if ch_pass:
-            status_label.setText(status_text)
-            status_label.setStyleSheet("background-color: #C8E6C9; color: #1B5E20; font-weight: bold; padding: 4px; border-radius: 3px; font-size: 11px;")
+            states_map[ch_id] = "PASS"
+            self._refresh_group_status(group, gkey)
             tab_widget.setTabText(ch_id, f"{ch_tag}: {ch['name']} [PASS]")
             self.append_log(
                 f"{ch_tag}【{ch['name']}】完成：PASS  "
@@ -1037,8 +1282,8 @@ class FiveChannelAIMainWindow(QMainWindow):
                 "OK",
             )
         else:
-            status_label.setText(status_text)
-            status_label.setStyleSheet("background-color: #FFCDD2; color: #B71C1C; font-weight: bold; padding: 4px; border-radius: 3px; font-size: 11px;")
+            states_map[ch_id] = "FAIL"
+            self._refresh_group_status(group, gkey)
             tab_widget.setTabText(ch_id, f"{ch_tag}: {ch['name']} [FAIL]")
             self.append_log(
                 f"{ch_tag}【{ch['name']}】未通过：最大误差 {max_err:.3f}mV "
@@ -1046,15 +1291,23 @@ class FiveChannelAIMainWindow(QMainWindow):
                 "ERR",
             )
 
-        # AI 全部通道 + AO1/AO2（不含 AO3）都测完 → 自动出报告
+        # AI 10V + AI 5V（全部 5 路 AI）与 AO 10V（AO1、AO2，不含 AO3）都测完 → 自动出报告
         report_ao_configs = [c for c in self.ao_ch_configs if c["id"] != 2]
         ai_done = all(len(self.all_ch_results[c["id"]]) > 0 for c in self.ch_configs)
         ao_done = all(len(self.ao_results[c["id"]]) > 0 for c in report_ao_configs)
-        if ai_done and ao_done and not (is_ao and ch_id == 2):
+        should_auto_report = (
+            ai_done and ao_done
+            and not self._pending_queue
+            and not (is_ao and ch_id == 2)
+        )
+
+        _continue_queue_or_unlock()
+
+        if should_auto_report:
             self.export_full_report(auto_triggered=True)
 
     def export_full_report(self, auto_triggered=False):
-        sn = self.sn_input.text().strip()
+        device_name, sn = self._try_split_scanned_sn()
         if not sn:
             QMessageBox.warning(self, "缺少设备编号", "请先填写设备编号 (SN) 再生成报告！")
             return
@@ -1082,6 +1335,7 @@ class FiveChannelAIMainWindow(QMainWindow):
 
         common_params = {
             "sn": sn,
+            "device_name": device_name,
             "psu_mode": self.psu_conn.mode,
             "psu_addr": self.psu_conn.address,
             "dmm_mode": self.dmm_conn.mode,
@@ -1098,8 +1352,23 @@ class FiveChannelAIMainWindow(QMainWindow):
         self.append_log(f"汇总报告已生成：{report_path.name}", "OK")
 
         if auto_triggered:
-            # 全部通道测完：静默保存，不弹窗、不抢占焦点打开 Excel
+            # 无论用户选「是」还是「否」，报告此时都已经生成并保存
             self.statusBar().showMessage(f"全部通道测试完成，报告已保存：{report_path.name}")
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle("报告已自动生成")
+            box.setText(
+                f"AI 10V、AI 5V、AO 10V 已全部检测完成，报告已生成：\n\n"
+                f"文件：{report_path.name}\n"
+                f"路径：{report_path.parent.resolve()}\n\n"
+                f"是否切换下一个待测件？"
+            )
+            yes_btn = box.addButton("是", QMessageBox.YesRole)
+            box.addButton("否", QMessageBox.NoRole)
+            box.setDefaultButton(yes_btn)
+            exec_qt(box)
+            if box.clickedButton() == yes_btn:
+                self.reset_for_next_device()
             return
 
         self.statusBar().showMessage(f"报告已保存，正在打开: {report_path.resolve()}")
@@ -1150,44 +1419,45 @@ class FiveChannelAIMainWindow(QMainWindow):
         self.append_log("已打开实时日志窗口", "INFO")
         return win
 
-    def open_manual_calib_window(self):
-        """打开手动校准窗口（0V / 5V / 10V 万用表闭环反馈输出 + 手动板卡校准）。"""
-        if self.worker and self.worker.isRunning():
-            QMessageBox.warning(self, "正在测试", "请先停止当前通道测试，再打开手动校准窗口！")
-            return
-
-        if self._manual_calib_window is not None:
-            self._manual_calib_window.show()
-            self._manual_calib_window.raise_()
-            self._manual_calib_window.activateWindow()
-            return self._manual_calib_window
-
-        def _get_inst_params():
-            return {
-                "psu_mode": self.psu_conn.mode,
-                "psu_addr": self.psu_conn.address,
-                "psu_usb_iface": self.psu_conn.usb_iface,
-                "psu_baudrate": self.psu_conn.baudrate,
-                "dmm_mode": self.dmm_conn.mode,
-                "dmm_addr": self.dmm_conn.address,
-                "dmm_usb_iface": self.dmm_conn.usb_iface,
-                "dmm_baudrate": self.dmm_conn.baudrate,
-            }
-
-        win = ManualCalibWindow(
-            get_inst_params=_get_inst_params,
-            board_session=self.board_session,
-            get_board_addr=lambda: self.brd_ip_edit.text().strip(),
-            ch_configs=self.ch_configs,
-        )
-        win.setAttribute(Qt.WA_DeleteOnClose, True)
-        win.destroyed.connect(lambda: setattr(self, "_manual_calib_window", None))
-        self._manual_calib_window = win
-        win.show()
-        win.raise_()
-        win.activateWindow()
-        self.append_log("已打开手动校准窗口", "INFO")
-        return win
+    # 【已注释】手动校准窗口（暂不启用）
+    # def open_manual_calib_window(self):
+    #     """打开手动校准窗口（0V / 5V / 10V 万用表闭环反馈输出 + 手动板卡校准）。"""
+    #     if self.worker and self.worker.isRunning():
+    #         QMessageBox.warning(self, "正在测试", "请先停止当前通道测试，再打开手动校准窗口！")
+    #         return
+    #
+    #     if self._manual_calib_window is not None:
+    #         self._manual_calib_window.show()
+    #         self._manual_calib_window.raise_()
+    #         self._manual_calib_window.activateWindow()
+    #         return self._manual_calib_window
+    #
+    #     def _get_inst_params():
+    #         return {
+    #             "psu_mode": self.psu_conn.mode,
+    #             "psu_addr": self.psu_conn.address,
+    #             "psu_usb_iface": self.psu_conn.usb_iface,
+    #             "psu_baudrate": self.psu_conn.baudrate,
+    #             "dmm_mode": self.dmm_conn.mode,
+    #             "dmm_addr": self.dmm_conn.address,
+    #             "dmm_usb_iface": self.dmm_conn.usb_iface,
+    #             "dmm_baudrate": self.dmm_conn.baudrate,
+    #         }
+    #
+    #     win = ManualCalibWindow(
+    #         get_inst_params=_get_inst_params,
+    #         board_session=self.board_session,
+    #         get_board_addr=lambda: self.brd_ip_edit.text().strip(),
+    #         ch_configs=self.ch_configs,
+    #     )
+    #     win.setAttribute(Qt.WA_DeleteOnClose, True)
+    #     win.destroyed.connect(lambda: setattr(self, "_manual_calib_window", None))
+    #     self._manual_calib_window = win
+    #     win.show()
+    #     win.raise_()
+    #     win.activateWindow()
+    #     self.append_log("已打开手动校准窗口", "INFO")
+    #     return win
 
     # ==========================================
     # 板卡通信调试窗口（调试用）
@@ -1224,22 +1494,26 @@ class FiveChannelAIMainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         self.sn_input.clear()
+        self.dev_name_input.clear()
         self.sn_input.setFocus()
         # 换待测件 → 采集卡重连（采集卡只允许单客户端，必须先断开旧的）
         self.board_session.close()
         self.append_log("采集卡连接已断开（切换待测件，将重新连接）", "DEBUG")
+        self._pending_queue.clear()
         for ch in self.ch_configs:
             cid = ch["id"]
             self.all_ch_results[cid] = []
             self.ch_tabs[cid].clear_data()
-            self.ch_status_labels[cid].setText("未测试")
-            self.ch_status_labels[cid].setStyleSheet("background-color: #E0E0E0; font-weight: bold; padding: 6px; border-radius: 3px;")
+            self.ai_ch_states[cid] = "未测试"
+        for gkey, _, _ in self.ai_btn_groups:
+            self._refresh_group_status(GROUP_AI, gkey)
         for ch in self.ao_ch_configs:
             cid = ch["id"]
             self.ao_results[cid] = []
             self.ao_tabs[cid].clear_data()
-            self.ao_status_labels[cid].setText("未测试")
-            self.ao_status_labels[cid].setStyleSheet("background-color: #E0E0E0; font-weight: bold; padding: 6px; border-radius: 3px;")
+            self.ao_ch_states[cid] = "未测试"
+        for gkey, _, _ in self.ao_btn_groups:
+            self._refresh_group_status(GROUP_AO, gkey)
         self.refresh_channel_labels()
         # 清空日志缓冲，保证下一台待测件的报告不混入上次日志
         self.log_buffer.clear()
@@ -1247,8 +1521,8 @@ class FiveChannelAIMainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """关闭窗口时释放采集卡连接与后台线程。"""
-        if self._manual_calib_window is not None:
-            self._manual_calib_window.close()
+        # if self._manual_calib_window is not None:
+        #     self._manual_calib_window.close()
         self.board_session.close()
         if self.worker and self.worker.isRunning():
             self.worker.stop()

@@ -299,6 +299,7 @@ class ScpiVisaClient(ScpiClientBase):
         self.resource = resource.strip()
         self.timeout_ms = int(timeout * 1000) if timeout <= 60 else int(timeout)
         self.baudrate = baudrate
+        self._rm = None
         self.inst = None
         self.backend = "-"
         # 读超时是 DMM 慢读的主要元凶。
@@ -314,15 +315,16 @@ class ScpiVisaClient(ScpiClientBase):
             )
         self.close()
         rm, backend = _new_resource_manager()
+        self._rm = rm
         self.backend = backend
-        all_resources = list(rm.list_resources())
 
-        # 1) 精确匹配（资源名完全一致）
+        # 1) 直接精确打开（不再每次连接前无条件调 rm.list_resources()，避免 NI-VISA 扫描卡死）
         res = self.resource
         try:
             self.inst = rm.open_resource(res)
         except Exception as e:
-            # 2) 前缀模糊匹配：允许只填到 "USB0::0x05E6::0x7510" 这种程度
+            # 2) 打开失败再做带超时的前缀模糊匹配（如只填到 "USB0::0x05E6::0x7510"）
+            all_resources = list_visa_resources(timeout=3.0)
             matched = None
             if res:
                 for cand in all_resources:
@@ -330,12 +332,12 @@ class ScpiVisaClient(ScpiClientBase):
                         matched = cand
                         break
             if not matched:
-                rm.close()
+                self.close()
                 raise ConnectionError(
                     f"未找到 VISA 资源 '{self.resource}'。\n"
                     f"当前可用资源：{all_resources}\n"
                     f"打开失败原因：{e}\n"
-                    "请用「扫描 USB 仪器」按钮自动选择正确的资源名。"
+                    "请用「⟳ 刷新」按钮自动选择正确的资源名。"
                 )
             self.inst = rm.open_resource(matched)
             self.resource = matched
@@ -381,18 +383,25 @@ class ScpiVisaClient(ScpiClientBase):
         if self.inst is None:
             return
         try:
-            self.inst.flush("VI_READ_BUF_DISCARD")
+            # PyVISA flush 需要整数常量 VI_READ_BUF_DISCARD (64)，不能传字符串
+            mask = getattr(pyvisa.constants, "VI_READ_BUF_DISCARD", 64)
+            self.inst.flush(mask)
         except Exception:
             pass
 
     def close(self):
-        if self.inst is None:
-            return
-        try:
-            self.inst.close()
-        except Exception:
-            pass
-        self.inst = None
+        if self.inst is not None:
+            try:
+                self.inst.close()
+            except Exception:
+                pass
+            self.inst = None
+        if self._rm is not None:
+            try:
+                self._rm.close()
+            except Exception:
+                pass
+            self._rm = None
 
     def describe(self) -> str:
         return f"USB/VISA[{self.backend}] {self.resource}"

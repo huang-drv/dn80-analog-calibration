@@ -5,8 +5,10 @@ forwarded to the previous message handler, or to stderr as a fallback.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QtMsgType, qInstallMessageHandler
-from PySide6.QtWidgets import QApplication
+from .qt_compat import QtCore, QtWidgets
+QtMsgType = QtCore.QtMsgType
+qInstallMessageHandler = QtCore.qInstallMessageHandler
+QApplication = QtWidgets.QApplication
 
 # Match the Qt timer downgrade diagnostics.
 _NOISE_PATTERNS = (

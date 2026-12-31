@@ -3,20 +3,11 @@ import os
 import sys
 import threading
 
-import PySide6
-# 强制 pyqtgraph 只用 PySide6（Qt6），避免它探测到环境里残留的 Qt5 而两套 Qt 混用，
-# 导致 “could not find or load the Qt platform plugin windows”。
-os.environ["PYQTGRAPH_QT_LIB"] = "PySide6"
-# 仅在源码运行时手动指定 Qt 插件路径；
-# 打包成 exe 后由 PyInstaller 的运行时钩子负责，无需覆盖。
-if not getattr(sys, "frozen", False):
-    pyside6_plugin_dir = os.path.join(os.path.dirname(PySide6.__file__), "plugins")
-    os.environ["QT_PLUGIN_PATH"] = pyside6_plugin_dir
-    os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = os.path.join(pyside6_plugin_dir, "platforms")
-# -------------------------------------------------------------
-
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from core.qt_compat import QT_LIB, QtCore, QtGui, QtWidgets, exec_qt
+Qt = QtCore.Qt
+QFont = QtGui.QFont
+QIcon = QtGui.QIcon
+QApplication = QtWidgets.QApplication
 from core.timer_compat import silence_precise_timer_warning
 from ui.main_window import FiveChannelAIMainWindow
 
@@ -55,7 +46,21 @@ def _force_utf8_stdio() -> None:
 
 def main() -> int:
     _force_utf8_stdio()
+    # 统一 Win7 / Win10 高 DPI 缩放策略（Qt5 需显式开启；Qt6 默认已开启，调用旧属性会报弃用警告）
+    try:
+        if QT_LIB != "PySide6":
+            if hasattr(Qt, "AA_EnableHighDpiScaling"):
+                QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+            if hasattr(Qt, "AA_UseHighDpiPixmaps"):
+                QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+        if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
+            QApplication.setHighDpiScaleFactorRoundingPolicy(
+                Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+            )
+    except Exception:
+        pass
     app = QApplication(sys.argv)
+    app.setFont(QFont("Microsoft YaHei", 9))
     # 窗口/任务栏图标（打包后随 exe 一起分发）
     icon_path = _resource_path("app.ico")
     if os.path.exists(icon_path):
@@ -64,7 +69,7 @@ def main() -> int:
     silence_precise_timer_warning(app)
     win = FiveChannelAIMainWindow()
     win.show()
-    return app.exec()
+    return exec_qt(app)
 
 if __name__ == "__main__":
     rc = main()

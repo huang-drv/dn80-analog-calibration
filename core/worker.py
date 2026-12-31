@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QThread, Signal
+from .qt_compat import QtCore
+QThread = QtCore.QThread
+Signal = QtCore.Signal
 
 from .board_proto import CHANNEL_FULL_SCALE_V
 from .constants import (

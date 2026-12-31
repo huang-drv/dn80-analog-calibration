@@ -1,12 +1,19 @@
 """通道参数配置弹窗（AI / AO 两组各自独立配置）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (
-    QDialog, QDoubleSpinBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-)
+from core.qt_compat import QtCore, QtGui, QtWidgets
+Qt = QtCore.Qt
+QColor = QtGui.QColor
+QDialog = QtWidgets.QDialog
+QDoubleSpinBox = QtWidgets.QDoubleSpinBox
+QHBoxLayout = QtWidgets.QHBoxLayout
+QHeaderView = QtWidgets.QHeaderView
+QLabel = QtWidgets.QLabel
+QMessageBox = QtWidgets.QMessageBox
+QPushButton = QtWidgets.QPushButton
+QTableWidget = QtWidgets.QTableWidget
+QTableWidgetItem = QtWidgets.QTableWidgetItem
+QVBoxLayout = QtWidgets.QVBoxLayout
 
 from core.config import save_channels_config
 from core.constants import DEFAULT_AO_CHANNELS_CONFIG, DEFAULT_CHANNELS_CONFIG

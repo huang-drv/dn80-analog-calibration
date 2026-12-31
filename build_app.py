@@ -25,13 +25,31 @@ APP_NAME = "DN80 模拟量精度校准"
 ROOT = Path(__file__).resolve().parent
 
 
+def _detect_qt_lib() -> str:
+    pref = (os.environ.get("SCPI_QT_LIB") or "").strip()
+    if pref in ("PyQt5", "PySide2", "PySide6"):
+        return pref
+    for name in ("PySide2", "PySide6", "PyQt5"):
+        try:
+            __import__(name)
+            return name
+        except ImportError:
+            continue
+    return "PySide6"
+
+
 def main() -> int:
+    qt_lib = _detect_qt_lib()
+    print(f"使用 Qt 绑定：{qt_lib}")
     args = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
         "--clean",
         "--windowed",
         "--name", APP_NAME,
+        "--hidden-import", f"{qt_lib}.QtCore",
+        "--hidden-import", f"{qt_lib}.QtGui",
+        "--hidden-import", f"{qt_lib}.QtWidgets",
         "--hidden-import", "serial",
         "--hidden-import", "serial.tools.list_ports",
         "--hidden-import", "usb",
@@ -44,10 +62,10 @@ def main() -> int:
         "--hidden-import", "pyvisa_py.tcpip",
     ]
     # 排除用不到的 Qt 绑定与重型库：
-    #   PyQt5/PyQt6/PySide2 一旦被打进来，pyqtgraph 可能导入它们，
-    #   造成 Qt5 和 Qt6 两套并存、平台插件初始化失败
+    #   避免多套 Qt 绑定被打进来导致平台插件初始化失败
+    exclude_qts = [q for q in ("PyQt5", "PyQt6", "PySide2", "PySide6") if q != qt_lib]
     for mod in (
-        "PyQt5", "PyQt6", "PySide2",
+        *exclude_qts,
         "matplotlib", "scipy", "IPython", "notebook", "nbconvert", "nbformat",
         "numba", "gevent", "zmq", "h5py", "lxml", "sphinx", "docutils",
         "jsonschema", "tornado", "jedi", "parso", "cryptography", "PIL",

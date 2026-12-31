@@ -1,11 +1,17 @@
 """仪器连接配置控件：按 LAN / USB / 串口动态切换地址输入项。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-    QSpinBox, QStackedWidget, QWidget,
-)
+from core.qt_compat import QtCore, QtWidgets
+Signal = QtCore.Signal
+QComboBox = QtWidgets.QComboBox
+QHBoxLayout = QtWidgets.QHBoxLayout
+QLabel = QtWidgets.QLabel
+QLineEdit = QtWidgets.QLineEdit
+QPushButton = QtWidgets.QPushButton
+QSizePolicy = QtWidgets.QSizePolicy
+QSpinBox = QtWidgets.QSpinBox
+QStackedWidget = QtWidgets.QStackedWidget
+QWidget = QtWidgets.QWidget
 
 from core.constants import (
     DEFAULT_INSTRUMENT_MODE, DEFAULT_SERIAL_BAUDRATE, MODE_LAN, MODE_LABEL,

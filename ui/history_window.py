@@ -8,14 +8,23 @@
 """
 from __future__ import annotations
 
+from core.qt_compat import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
-)
+Qt = QtCore.Qt
+QColor, QFont = QtGui.QColor, QtGui.QFont
+QComboBox = QtWidgets.QComboBox
+QFileDialog = QtWidgets.QFileDialog
+QGroupBox = QtWidgets.QGroupBox
+QHBoxLayout = QtWidgets.QHBoxLayout
+QHeaderView = QtWidgets.QHeaderView
+QLabel = QtWidgets.QLabel
+QListWidget = QtWidgets.QListWidget
+QMessageBox = QtWidgets.QMessageBox
+QPushButton = QtWidgets.QPushButton
+QTableWidget = QtWidgets.QTableWidget
+QTableWidgetItem = QtWidgets.QTableWidgetItem
+QVBoxLayout = QtWidgets.QVBoxLayout
+QWidget = QtWidgets.QWidget
 
 from core.config import load_channels_config
 from core.constants import GROUP_AI, GROUP_AO, format_v_range
